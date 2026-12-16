@@ -438,7 +438,7 @@
      the percentage sits ON the marble. Fades out when the build completes. -->
 <div id="loadingOverlay">
   <div id="loaderBrand">
-    <img src="logo.png" alt="marblerun.fun" id="loaderLogo"
+    <img src="logo.webp" alt="marblerun.fun" id="loaderLogo"
          onerror="this.hidden=true; this.nextElementSibling.hidden=false;" />
     <span hidden>marblerun<span class="lbfun">.fun</span></span>
   </div>
@@ -622,6 +622,16 @@ setIsoCamera(camYaw, camPitch, camDistance);
 // hoisted function + this early init keep the original block readable.
 let _lowQ = false;
 let _lowQUserSet = false; // true once the user has picked via the ⚡ button
+// Physics-only mode. The tournament server computes results in a hidden copy
+// of this page; it needs the course's path and the physics, nothing drawn.
+// With `window.__simOnly` set before this script runs, the build skips every
+// purely visual piece (thousands of meshes, hundreds of MB) and the frame loop
+// never starts. The few pieces physics reads back from the scene — pegs and
+// fans, whose positions come from their meshes, and dips — are still built
+// (see _cellCarriesPhysics), so results are identical; test/replay.test.js
+// proves it by racing the same seeds in both modes. A new piece that feeds
+// physics from its mesh must be added there, or that test fails.
+const SIM_ONLY = !!window.__simOnly;
 const _coarsePointer = !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
 try {
   const saved = localStorage.getItem('marbleLowQ');
@@ -975,7 +985,8 @@ function generateWoodTexture(opts) {
   // we apply per-cell hides the lower base resolution.
   const isMobile = window.innerWidth <= 600 ||
     /Mobi|Android|iPhone|iPad|iPod/.test(navigator.userAgent);
-  const size = isMobile ? 256 : 512;
+  // Physics-only: nothing is drawn, so a token-sized texture is enough.
+  const size = SIM_ONLY ? 4 : isMobile ? 256 : 512;
   const baseColor = opts.baseColor;
   const darkColor = opts.darkColor;
   const ringFreq = opts.ringFreq ?? 0.08;
@@ -2125,7 +2136,7 @@ let _ghostCandidatesDirty = true;
 let _constructing = false;
 let _introActive = false;
 let _introObjs = [];   // only the objects still animating — cheap per-frame loop
-const _reduceMotion = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+const _reduceMotion = SIM_ONLY || !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
 function addToWorld(obj) {
   scene.add(obj);
   worldObjects.push(obj);
@@ -2796,6 +2807,13 @@ function roundedCubeGeometry(width, height, depth, radius) {
   return geo;
 }
 
+// True for cells whose built piece feeds the physics: peg and fan positions
+// are read back from their meshes in the scene, and a dip's depth is stamped
+// on the cell while its floor is built. (Physics-only mode builds just these.)
+function _cellCarriesPhysics(c) {
+  return !!(c.hasFan || c.hasDip || (c.pegs && c.pegs.length));
+}
+
 function buildBlocks() {
   // Materials cached per build — pillars and trim get the wood texture too.
   const matVeryDark = makeTexturedBlockMaterial(WOOD_COLORS.veryDark);
@@ -2862,6 +2880,10 @@ function buildBlocks() {
   const blocksGroup = new THREE.Group();
 
   for (let ci = 0; ci < pathCells.length; ci++) {
+    // Physics-only: build just the cells whose pieces carry physics data — a
+    // fan's position is read from its group in the scene, a dip's depth is
+    // stamped on the cell as its floor is built. Every other cell is scenery.
+    if (SIM_ONLY && !_cellCarriesPhysics(pathCells[ci])) continue;
     // Snapshot the number of world objects before building this cell, so we can
     // stamp the cellIdx onto everything added during this iteration. The ghosting
     // system uses these stamps to avoid ghosting the leader marble's CURRENT tile
@@ -3063,6 +3085,9 @@ function buildBlocks() {
       });
     }
   }
+
+  // Physics-only: the table, felt, posts and rope are scenery.
+  if (SIM_ONLY) return;
 
   // ---- Ground "table" platform ----
   // Wide, dark wooden table extending well past the course in all directions.
@@ -9936,6 +9961,9 @@ function fpsWatch(now) {
 }
 
 function animate() {
+  // Physics-only: no frame loop at all. Races there are run to completion in
+  // one synchronous call (marbleAPI.simulateRace); nothing is ever drawn.
+  if (SIM_ONLY) return;
   requestAnimationFrame(animate);
 
   const now = performance.now();

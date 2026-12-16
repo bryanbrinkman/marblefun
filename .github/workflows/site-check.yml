@@ -56,7 +56,7 @@ jobs:
       - name: Page weight on the wire (compression + caching per asset)
         continue-on-error: true
         run: |
-          for u in / /marble_run.html /vendor/three.min.js /vendor/GLTFLoader.js /viewer.js /viewer.css /logo.png /textures/wood-v.png /marbles/manifest.json /marbles/thumb/1.webp; do
+          for u in / /marble_run.html /vendor/three.min.js /vendor/GLTFLoader.js /viewer.js /viewer.css /logo.webp /logo.png /textures/wood-v.png /marbles/manifest.json /marbles/thumb/1.webp; do
             curl -4 -sS -o /dev/null --max-time 20 -H 'Accept-Encoding: br, gzip' -w "WEIGHT $u code=%{http_code} wire=%{size_download} enc=%header{content-encoding} cache=%header{cache-control} ttfb=%{time_starttransfer}\n" "https://marblerun.fun$u" || true
           done
           echo "WEIGHT health $(curl -4 -sS --max-time 20 https://marblerun.fun/api/health)"

@@ -37,7 +37,11 @@ async function killBrowser(browser) {
   }
 }
 
-async function createSimulator({ url, trackSeed, courseGen = 1, headless = true, readyTimeoutMs = 30000 }) {
+// `physicsOnly` (default on) tells the page to skip everything visual: the
+// course is just its path and the physics, not ~9,000 meshes. Same results —
+// the replay test races identical seeds both ways — at a fraction of the
+// memory and with no idle frame loop. Pass false to build the full scene.
+async function createSimulator({ url, trackSeed, courseGen = 1, headless = true, readyTimeoutMs = 30000, physicsOnly = true }) {
   const { chromium } = loadPlaywright();
   // --no-sandbox / --disable-dev-shm-usage are required to run Chromium as root
   // in a container with a tiny /dev/shm (else it won't start). No WebGL flags
@@ -65,6 +69,7 @@ async function createSimulator({ url, trackSeed, courseGen = 1, headless = true,
   // whole 3D scene on the CPU — on a small VM the course build took minutes
   // and the kernel OOM-killed Chromium. Refusing WebGL contexts makes the game
   // fall back to its no-op renderer: pure physics, identical results, seconds.
+  if (physicsOnly) await page.addInitScript(() => { window.__simOnly = true; });
   await page.addInitScript(() => {
     const orig = HTMLCanvasElement.prototype.getContext;
     HTMLCanvasElement.prototype.getContext = function (type, ...rest) {
