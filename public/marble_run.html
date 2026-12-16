@@ -796,6 +796,76 @@ sun.shadow.camera.far = 350;
 sun.shadow.bias = -0.0005;
 sun.shadow.normalBias = 0.02;
 scene.add(sun);
+scene.add(sun.target);
+// The shadow map is redrawn only when something that casts a shadow has
+// moved (see updateShadows) — most frames outside a race, nothing has.
+renderer.shadowMap.autoUpdate = false;
+const _sunDir = sun.position.clone().normalize();
+// Fit the sun's shadow box to the course instead of a fixed 320-unit square:
+// the same shadow map then covers a third of the area, so shadows are about
+// three times sharper. The light's direction — and so the shading — is
+// unchanged; only where its shadow camera sits.
+function fitShadowsToWorld() {
+  if (SIM_ONLY || window.__headlessNoGL) return;
+  const box = new THREE.Box3(), b = new THREE.Box3();
+  for (const o of worldObjects) {
+    if (o.userData && o.userData.isMarble) continue;
+    b.setFromObject(o);
+    if (!b.isEmpty()) box.union(b);
+  }
+  if (box.isEmpty()) return;
+  box.expandByScalar(4); // pieces still rising into place, marbles on the podium, confetti
+  const c = box.getCenter(new THREE.Vector3());
+  const reach = box.getSize(new THREE.Vector3()).length() / 2;
+  sun.target.position.copy(c);
+  sun.position.copy(c).addScaledVector(_sunDir, reach + 10);
+  sun.updateMatrixWorld();
+  sun.target.updateMatrixWorld();
+  // Extent of the box seen from the light.
+  const view = new THREE.Matrix4().lookAt(sun.position, c, sun.up).invert();
+  const v = new THREE.Vector3();
+  let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+  for (let i = 0; i < 8; i++) {
+    v.set(i & 1 ? box.max.x : box.min.x, i & 2 ? box.max.y : box.min.y, i & 4 ? box.max.z : box.min.z).sub(sun.position).applyMatrix4(view);
+    x0 = Math.min(x0, v.x); x1 = Math.max(x1, v.x);
+    y0 = Math.min(y0, v.y); y1 = Math.max(y1, v.y);
+    z0 = Math.min(z0, -v.z); z1 = Math.max(z1, -v.z);
+  }
+  const cam = sun.shadow.camera;
+  cam.left = x0; cam.right = x1; cam.bottom = y0; cam.top = y1;
+  cam.near = Math.max(0.5, z0 - 1); cam.far = z1 + 1;
+  cam.updateProjectionMatrix();
+  // The depth bias is a fraction of the near-far range: keep it the same
+  // distance in world units as the range changes.
+  sun.shadow.bias = -0.0005 * 349 / (cam.far - cam.near);
+  _shadowsDirty = true;
+}
+// Redraw the shadow map when a caster moved: the world changing, pieces
+// rising or tumbling, the gate swinging, a marble rolling. With nothing but
+// flags and fans stirring it refreshes 15 times a second, which is as much
+// as their small shadows need.
+let _shadowAt = 0;
+const _shadowSeen = [];
+function updateShadows(now) {
+  if (_lowQ || !renderer.shadowMap.enabled) return false;
+  let moved = _shadowsDirty || _constructing || _introActive || _collapseActive || confettiParticles.length > 0 || _glassTarget !== _glassDescendT;
+  if (!moved && startGateMesh) {
+    const u = startGateMesh.userData;
+    moved = Math.abs((STATE.gateOpen ? u.openAngle : u.closedAngle) - u.curAngle) > 1e-3;
+  }
+  for (let i = 0; i < marbles.length; i++) {
+    const p = marbles[i].mesh && marbles[i].mesh.position;
+    if (!p) continue;
+    const q = _shadowSeen[i] || (_shadowSeen[i] = new THREE.Vector3(NaN, 0, 0));
+    if (!(Math.abs(p.x - q.x) + Math.abs(p.y - q.y) + Math.abs(p.z - q.z) < 1e-4)) { moved = true; q.copy(p); }
+  }
+  if (moved || now - _shadowAt > 66) {
+    renderer.shadowMap.needsUpdate = true;
+    _shadowAt = now;
+    _shadowsDirty = false;
+  }
+  return moved;
+}
 
 // Cool fill from opposite side
 const fill = new THREE.DirectionalLight(0xb0c4de, 0.22 * LIGHT_UNITS);
@@ -5820,6 +5890,7 @@ const BUILD_STEPS = [
 
     // Resolve world positions of pegs so physics can collide with them.
     scene.updateMatrixWorld(true);
+    fitShadowsToWorld();
     allPegs.length = 0;
     for (const c of pathCells) {
       if (!c.pegs) continue;
@@ -10202,6 +10273,19 @@ function fpsWatch(now) {
   }
 }
 
+// Idle-frame bookkeeping for animate(): has the view changed since last frame?
+let _busyUntil = 0, _paintedAt = 0, _camZoomSeen = 0;
+const _camPosSeen = new THREE.Vector3(), _camQuatSeen = new THREE.Quaternion();
+function _cameraMoved() {
+  const moved = _camZoomSeen !== zoomFactor || !_camPosSeen.equals(camera.position) || !_camQuatSeen.equals(camera.quaternion) ||
+    _camSizeSeen !== window.innerWidth * 100000 + window.innerHeight;
+  _camZoomSeen = zoomFactor;
+  _camPosSeen.copy(camera.position);
+  _camQuatSeen.copy(camera.quaternion);
+  _camSizeSeen = window.innerWidth * 100000 + window.innerHeight;
+  return moved;
+}
+let _camSizeSeen = 0;
 function animate() {
   // Physics-only: no frame loop at all. Races there are run to completion in
   // one synchronous call (marbleAPI.simulateRace); nothing is ever drawn.
@@ -10243,6 +10327,13 @@ function animate() {
   // that do fire, skip the paint entirely (physics above still advances so the
   // deterministic replay stays on schedule when the tab returns).
   if (document.hidden) return;
+
+  // Between races, with the camera at rest, only flags and markers stir:
+  // paint those frames at 30 a second instead of every one.
+  const busy = updateShadows(now) || _cameraMoved() || STATE.splitScreen || STATE.trailMode || marbles.some((m) => m.podiumAnim);
+  if (busy) _busyUntil = now + 800;
+  else if (now > _busyUntil && now - _paintedAt < 30) return;
+  _paintedAt = now;
 
   if (STATE.splitScreen) {
     // Split-screen mode: snapshot all 4 cam-mode states, then render the scene
