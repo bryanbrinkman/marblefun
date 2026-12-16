@@ -776,7 +776,24 @@ applyQuality(false);
 // Light intensities below are the values the look was tuned with on the old
 // renderer, whose lights were π brighter than today's physical units.
 const LIGHT_UNITS = Math.PI;
-scene.add(new THREE.AmbientLight(0xfff0d8, 0.38 * LIGHT_UNITS));
+const ambient = new THREE.AmbientLight(0xfff0d8, 0.38 * LIGHT_UNITS);
+scene.add(ambient);
+// Full tier: most of that flat ambient is replaced by light from the studio
+// environment the marbles reflect (warm white overhead, cool at the horizon,
+// wood-brown from below, three soft boxes). Surfaces then differ by which way
+// they face even where the sun doesn't reach — tower sides stop being one
+// flat brown — and everything picks up a faint sheen. The low tier keeps the
+// flat ambient: no environment sampling in its shaders.
+let _envOn = null;
+function syncEnvironment() {
+  const want = !_lowQ && !window.__headlessNoGL;
+  if (want === _envOn) return;
+  _envOn = want;
+  const env = want ? _skinEnvMap() : null;
+  scene.environment = env;
+  scene.environmentIntensity = 0.34;
+  ambient.intensity = (env ? 0.15 : 0.38) * LIGHT_UNITS;
+}
 
 // Warm key light (sunlit playroom warmth)
 const sun = new THREE.DirectionalLight(0xfff4d6, 1.15 * LIGHT_UNITS);
@@ -805,14 +822,54 @@ const _sunDir = sun.position.clone().normalize();
 // the same shadow map then covers a third of the area, so shadows are about
 // three times sharper. The light's direction — and so the shading — is
 // unchanged; only where its shadow camera sits.
-function fitShadowsToWorld() {
-  if (SIM_ONLY || window.__headlessNoGL) return;
+// Everything built for the course, table included, as one box. `each` is
+// called with every object's own box on the way.
+function measureWorld(each) {
   const box = new THREE.Box3(), b = new THREE.Box3();
   for (const o of worldObjects) {
     if (o.userData && o.userData.isMarble) continue;
     b.setFromObject(o);
-    if (!b.isEmpty()) box.union(b);
+    if (b.isEmpty()) continue;
+    box.union(b);
+    if (each) each(b);
   }
+  return box;
+}
+// Frame the overview on what was actually built: project every piece's box
+// onto the screen for the current camera angle, centre the outline, and zoom
+// until it fills most of the view. (The first estimate, from the path's cells
+// alone, centred on the track and left the towers and table low and small.)
+function overviewFitter() {
+  const yaw = camYaw * Math.PI / 180, pitch = camPitch * Math.PI / 180;
+  const back = new THREE.Vector3(Math.cos(pitch) * Math.sin(yaw), Math.sin(pitch), Math.cos(pitch) * Math.cos(yaw));
+  const right = new THREE.Vector3(0, 1, 0).cross(back).normalize();
+  const up = back.clone().cross(right);
+  let u0 = Infinity, u1 = -Infinity, v0 = Infinity, v1 = -Infinity;
+  return {
+    add(b) {
+      for (let i = 0; i < 8; i++) {
+        const x = i & 1 ? b.max.x : b.min.x, y = i & 2 ? b.max.y : b.min.y, z = i & 4 ? b.max.z : b.min.z;
+        const p = x * right.x + y * right.y + z * right.z, q = x * up.x + y * up.y + z * up.z;
+        if (p < u0) u0 = p; if (p > u1) u1 = p;
+        if (q < v0) v0 = q; if (q > v1) v1 = q;
+      }
+    },
+    result(world) {
+      if (u0 > u1 || world.isEmpty()) return null;
+      const c = world.getCenter(new THREE.Vector3());
+      const aspect = window.innerWidth / window.innerHeight;
+      const zoom = Math.max(0.05, Math.min(3.0, Math.max((v1 - v0) / (2 * camSize * 0.8), (u1 - u0) / (2 * camSize * aspect * 0.9))));
+      // Centred, then nudged down 3% of the view: controls sit along the top.
+      const target = c.clone()
+        .addScaledVector(right, (u0 + u1) / 2 - c.dot(right))
+        .addScaledVector(up, (v0 + v1) / 2 - c.dot(up) + 2 * camSize * zoom * 0.03);
+      return { target, zoom };
+    },
+  };
+}
+function fitShadowsToWorld(world) {
+  if (SIM_ONLY || window.__headlessNoGL) return;
+  const box = world.clone();
   if (box.isEmpty()) return;
   box.expandByScalar(4); // pieces still rising into place, marbles on the podium, confetti
   const c = box.getCenter(new THREE.Vector3());
@@ -2832,6 +2889,20 @@ function makeWoodMaterial(colorHex, opts={}) {
 // Make a fresh per-cell block material with the wood texture tiled at world scale.
 // Each cell gets its own texture clone with a random UV offset/rotation so adjacent
 // blocks don't look perfectly identical.
+// Woods for the support stacks, pale to mid. Each block picks its own (by a
+// hash of where it sits, so every viewer gets the same tower and no random
+// numbers are drawn), mostly from the pale end: the towers are the biggest
+// thing on screen and read as stacked toy blocks rather than brown walls.
+const TOWER_TONES = [0xf0d9b2, 0xe9cda0, 0xe2c18f, 0xd9b27e, 0xcfa26e, 0xc0905e, 0xa97a50];
+const TOWER_WEIGHTS = [0.17, 0.2, 0.2, 0.17, 0.13, 0.08, 0.05];
+function towerTone(ci, s) {
+  let h = Math.imul((ci + 1) * 374761393 + (s + 1) * 668265263, 0x85ebca6b);
+  h ^= h >>> 13; h = Math.imul(h, 0xc2b2ae35); h ^= h >>> 16;
+  let u = (h >>> 0) / 4294967296;
+  let i = 0;
+  while (i < TOWER_WEIGHTS.length - 1 && u >= TOWER_WEIGHTS[i]) u -= TOWER_WEIGHTS[i++];
+  return TOWER_TONES[i];
+}
 function makeTexturedBlockMaterial(colorHex, opts={}) {
   // Lower repeat = each cube face shows LESS of one texture cycle = grain features
   // appear LARGER. 0.3 puts about 30% of a grain cycle per face — a chunky, clearly
@@ -3282,6 +3353,7 @@ function buildBlocks() {
           const aspectRatio = cubeH / cubeXZ;
           const isCubic = (aspectRatio > 0.92 && aspectRatio < 1.08);
           const useAlphabet = isCubic && trackRng() < 0.36;
+          const tone = towerTone(ci, s);
           let cube;
           if (useAlphabet) {
             // Standard BoxGeometry for proper per-face UVs. The 6-material array gives
@@ -3289,10 +3361,10 @@ function buildBlocks() {
             // match the surrounding column (`baseColor`), so the alphabet cubes blend
             // with the regular wood cubes in the same stack.
             const cubeGeo = new THREE.BoxGeometry(cubeXZ, cubeH, cubeXZ);
-            const mats = makeAlphabetBlockMaterials(baseColor);
+            const mats = makeAlphabetBlockMaterials(tone);
             cube = new THREE.Mesh(cubeGeo, mats);
           } else {
-            const cubeMat = makeTexturedBlockMaterial(baseColor, { roughness: 0.78 });
+            const cubeMat = makeTexturedBlockMaterial(tone, { roughness: 0.78 });
             const cubeGeo = roundedCubeGeometry(cubeXZ, cubeH, cubeXZ, 0.08);
             cube = new THREE.Mesh(cubeGeo, cubeMat);
           }
@@ -4960,21 +5032,45 @@ function _brightenSkinMaterial(mat) {
   }
   if (glass) {
     if (transmission > 0) {
-      mat.transmission = 0; // no transmission pass in r128 → would draw black
+      mat.transmission = 0; // a transmission pass would draw the whole scene twice for five small balls
       if ('transmissionMap' in mat) mat.transmissionMap = null;
     }
     mat.transparent = true;
-    // Visible glass: never fully clear (the shell must read as a sphere), never
-    // so opaque it hides the core.
-    mat.opacity = Math.max(transmission > 0 ? 0.28 : 0.24, Math.min(opacity, 0.85));
-    if (pbr) {
+    if (env && pbr) {
+      // Full tier: clear glass. Real glass has no colour of its own to light
+      // up — it shows what is behind it, slightly tinted, plus what it
+      // reflects. So the shell is drawn as "what's behind, dimmed by a little
+      // tint, plus reflections at full strength": the core stays crisp and
+      // saturated instead of sitting in a milky ball, and the shell reads as
+      // a sphere through its mirror-sharp reflections and bright rim.
+      if (!mat.userData._clearGlass) {
+        mat.userData._clearGlass = true;
+        const a = Math.max(0.06, Math.min(transmission > 0 ? 0.1 : opacity * 0.5, 0.35));
+        mat.opacity = a;
+        if (mat.color) mat.color.multiplyScalar(a); // the tint, at its own coverage
+      }
+      mat.blending = THREE.CustomBlending;
+      mat.blendEquation = THREE.AddEquation;
+      mat.blendSrc = THREE.OneFactor;
+      mat.blendDst = THREE.OneMinusSrcAlphaFactor;
+      mat.premultipliedAlpha = false;
       mat.metalness = 0;
-      mat.roughness = Math.min(mat.roughness != null ? mat.roughness : 0.1, 0.06); // mirror-sharp glass
+      mat.roughness = 0.04;
+      mat.envMapIntensity = 1.5;
+      if (mat.emissive) { mat.emissive.set(0x000000); mat.emissiveMap = null; }
+      if ('clearcoat' in mat) mat.clearcoat = 0; // one sharp reflection, not two
+    } else {
+      // Low tier (no environment to reflect): plain alpha glass. Never fully
+      // clear (the shell must read as a sphere), never so opaque it hides
+      // the core.
+      mat.opacity = Math.max(transmission > 0 ? 0.28 : 0.24, Math.min(opacity, 0.85));
+      if (pbr) {
+        mat.metalness = 0;
+        mat.roughness = Math.min(mat.roughness != null ? mat.roughness : 0.1, 0.06); // mirror-sharp glass
+      }
+      if (mat.color) mat.color.lerp(new THREE.Color(0xffffff), 0.6); // tinted shells stay bright
+      if (mat.emissive) { mat.emissive.set(0xffffff); mat.emissiveMap = null; mat.emissiveIntensity = _lowQ ? 0.12 : 0.05; }
     }
-    if (mat.color) mat.color.lerp(new THREE.Color(0xffffff), 0.6); // tinted shells stay bright
-    if (mat.emissive) { mat.emissive.set(0xffffff); mat.emissiveMap = null; mat.emissiveIntensity = 0.05; }
-    if ('clearcoat' in mat && !_lowQ) { mat.clearcoat = 1; mat.clearcoatRoughness = 0.05; }
-    if (_lowQ && mat.emissive) mat.emissiveIntensity = 0.12; // stands in for the missing reflections
     mat.depthWrite = false;
     mat.side = THREE.FrontSide;
   } else {
@@ -5088,6 +5184,7 @@ function applyMarbleSkin(m) {
           m.mesh.remove(m.skinModel);
         }
         if (m.mesh.material) m.mesh.material.visible = false; // hide the default sphere
+        if (m.mesh.userData.glassCoat) m.mesh.userData.glassCoat.visible = false; // ...and its clear coat
         m.mesh.add(wrapper);
         m.skinModel = wrapper;
         m.skinUrl = skin.glb; // which cached template this marble wears (eviction guard)
@@ -5527,19 +5624,57 @@ let _shadowGeo = null;
 let _shadowMat = null;
 function _ensureShadowAssets() {
   if (_shadowTex) return;
+  // One texture, two shadows. The ball's shadow from the sun: a sphere on a
+  // floor throws an ellipse, stretched and pushed away from the light, with a
+  // fairly firm edge. And the contact shadow: small and dark right where the
+  // ball touches. The plane lies on the track under the marble (see
+  // _placeShadowBlob) with its texture axes on world X and Z, so the ellipse
+  // always points away from the sun.
+  const S = 128, span = 4.6;         // plane width, in marble radii
+  const k = S / span;                // pixels per radius
   const c = document.createElement('canvas');
-  c.width = c.height = 64;
+  c.width = c.height = S;
   const g = c.getContext('2d');
-  const grad = g.createRadialGradient(32, 32, 1, 32, 32, 31);
-  grad.addColorStop(0, 'rgba(0,0,0,0.55)');
-  grad.addColorStop(0.55, 'rgba(0,0,0,0.30)');
-  grad.addColorStop(1, 'rgba(0,0,0,0)');
+  const dx = -_sunDir.x / _sunDir.y, dz = -_sunDir.z / _sunDir.y; // where the shadow's centre lands, in radii
+  g.save();
+  g.translate(S / 2 + dx * k, S / 2 + dz * k);
+  g.rotate(Math.atan2(dz, dx));
+  g.scale(1 / _sunDir.y, 1);
+  let grad = g.createRadialGradient(0, 0, 0, 0, 0, k);
+  grad.addColorStop(0, 'rgba(20,10,4,0.5)');
+  grad.addColorStop(0.74, 'rgba(20,10,4,0.46)');
+  grad.addColorStop(1, 'rgba(20,10,4,0)');
   g.fillStyle = grad;
-  g.fillRect(0, 0, 64, 64);
+  g.beginPath(); g.arc(0, 0, k, 0, Math.PI * 2); g.fill();
+  g.restore();
+  grad = g.createRadialGradient(S / 2, S / 2, 0, S / 2, S / 2, k * 0.7);
+  grad.addColorStop(0, 'rgba(20,10,4,0.7)');
+  grad.addColorStop(0.5, 'rgba(20,10,4,0.34)');
+  grad.addColorStop(1, 'rgba(20,10,4,0)');
+  g.fillStyle = grad;
+  g.fillRect(0, 0, S, S);
   _shadowTex = new THREE.CanvasTexture(c);
-  _shadowGeo = new THREE.PlaneGeometry(CONFIG.marbleRadius * 2.8, CONFIG.marbleRadius * 2.8);
+  _shadowGeo = new THREE.PlaneGeometry(CONFIG.marbleRadius * span, CONFIG.marbleRadius * span);
   // Shared across all blobs (identical), so nothing to allocate/dispose per marble.
-  _shadowMat = new THREE.MeshBasicMaterial({ map: _shadowTex, transparent: true, depthWrite: false });
+  _shadowMat = new THREE.MeshBasicMaterial({
+    map: _shadowTex, transparent: true, depthWrite: false, toneMapped: false,
+    polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
+  });
+}
+// Lay a marble's shadow on the track under it. The track slopes, so a level
+// plane would be half buried on the uphill side and floating on the other:
+// the floor's normal is the track's direction there, turned upright.
+const _sbN = new THREE.Vector3(), _sbX = new THREE.Vector3(), _sbY = new THREE.Vector3(), _sbM = new THREE.Matrix4();
+function _placeShadowBlob(m, r) {
+  const n = sampledTangents.length;
+  const tan = n && !m.onPodium ? sampledTangents[Math.max(0, Math.min(n - 1, Math.round((m.progress || 0) * (n - 1))))] : null;
+  if (tan) _sbN.set(-tan.x * tan.y, 1 - tan.y * tan.y, -tan.z * tan.y).normalize();
+  else _sbN.set(0, 1, 0);
+  _sbX.set(1 - _sbN.x * _sbN.x, -_sbN.x * _sbN.y, -_sbN.x * _sbN.z).normalize();
+  _sbY.crossVectors(_sbN, _sbX);
+  m.shadowBlob.quaternion.setFromRotationMatrix(_sbM.makeBasis(_sbX, _sbY, _sbN));
+  const d = r - 0.015;
+  m.shadowBlob.position.set(m.pos.x - _sbN.x * d, m.pos.y - _sbN.y * d, m.pos.z - _sbN.z * d);
 }
 
 // Per-frame visual update: roll each marble by its velocity (so textures/models
@@ -5567,12 +5702,29 @@ function updateMarbleVisuals(dt) {
       _spinQuat.setFromAxisAngle(_spinAxis, dist / r);
       m.mesh.quaternion.premultiply(_spinQuat);
     }
-    if (m.shadowBlob) {
-      m.shadowBlob.position.set(m.pos.x, m.pos.y - r + 0.02, m.pos.z);
-    }
+    if (m.shadowBlob) _placeShadowBlob(m, r);
   }
 }
 
+// The clear coat every un-skinned marble wears on the full tier: no colour
+// of its own, drawn as "what's behind plus reflections" (see the glass branch
+// of _brightenSkinMaterial). One material for all of them.
+let _glassCoat = null;
+function _glassCoatMaterial() {
+  if (_lowQ) return null;
+  if (_glassCoat) return _glassCoat;
+  const env = _skinEnvMap();
+  if (!env) return null;
+  _glassCoat = new THREE.MeshStandardMaterial({
+    color: 0x000000, roughness: 0.05, metalness: 0,
+    envMap: env, envMapIntensity: 1.1,
+    transparent: true, opacity: 0.04, depthWrite: false,
+    blending: THREE.CustomBlending, blendEquation: THREE.AddEquation,
+    blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor,
+    premultipliedAlpha: false,
+  });
+  return _glassCoat;
+}
 function createMarbles() {
   // Remove any existing marble meshes (and their contact shadows) before
   // rebuilding so repeated prepare/reset cycles (e.g. a tournament resetting the
@@ -5627,6 +5779,20 @@ function createMarbles() {
     });
 
     const mesh = new THREE.Mesh(geometry, material);
+    // Full tier: a glass marble — the coloured ball under a clear,
+    // mirror-smooth coat that only reflects (the studio environment's soft
+    // boxes and horizon). The reflection stays put as the ball rolls under it
+    // and slides across it as the camera swings round. A skin model replaces
+    // both (applyMarbleSkin hides them).
+    const coat = _glassCoatMaterial();
+    if (coat) {
+      const shell = new THREE.Mesh(geometry, coat);
+      shell.scale.setScalar(1.012);
+      shell.renderOrder = 12;
+      shell.userData.isMarble = true;
+      mesh.add(shell);
+      mesh.userData.glassCoat = shell;
+    }
     // No directional cast shadow for marbles — it's low-res at this size and
     // normalBias detaches it, making them look like they float. A soft contact
     // blob (below) grounds them instead.
@@ -5890,7 +6056,18 @@ const BUILD_STEPS = [
 
     // Resolve world positions of pegs so physics can collide with them.
     scene.updateMatrixWorld(true);
-    fitShadowsToWorld();
+    if (!SIM_ONLY && !window.__headlessNoGL) {
+      const fitter = overviewFitter();
+      const world = measureWorld((b) => fitter.add(b));
+      fitShadowsToWorld(world);
+      const fit = fitter.result(world);
+      if (fit) {
+        cameraTarget.copy(fit.target);
+        zoomFactor = _autoFitZoom = fit.zoom;
+        _autoFitTarget = fit.target.clone();
+        updateOrthoCamera();
+      }
+    }
     allPegs.length = 0;
     for (const c of pathCells) {
       if (!c.pegs) continue;
@@ -8619,6 +8796,7 @@ setTiltShift(_tiltShiftOn);
 // mapping the scene's materials would have applied themselves. The camera is
 // orthographic, so depth is simply distance along the view direction.
 let _lens = null;
+let _lensFocus = NaN, _lensAt = 0;
 const _lensV = new THREE.Vector3(), _lensSize = new THREE.Vector2();
 function _buildLens(w, h) {
   if (!(renderer.extensions.has('EXT_color_buffer_float') || renderer.extensions.has('EXT_color_buffer_half_float'))) return null;
@@ -8639,13 +8817,13 @@ function _buildLens(w, h) {
   });
   const tri = new THREE.BufferGeometry();
   tri.setAttribute('position', new THREE.BufferAttribute(new Float32Array([-1, -1, 0, 3, -1, 0, -1, 3, 0]), 3));
-  const lens = { value: new THREE.Vector4() };   // near, far, focus distance, view height (world units)
+  const lens = { value: new THREE.Vector4() };   // near, far, focus distance, depth scale (world units)
   const maxR = { value: 6 };                      // widest blur radius, in full-resolution pixels
   const COC = `
     uniform vec4 uLens; uniform float uMaxR;
     float cocOf(float d) {
       float z = uLens.x + d * (uLens.y - uLens.x);
-      return uMaxR * smoothstep(0.09, 0.58, abs(z - uLens.z) / uLens.w);
+      return uMaxR * smoothstep(0.12, 0.66, abs(z - uLens.z) / uLens.w);
     }`;
   const blurMat = new THREE.RawShaderMaterial({
     glslVersion: THREE.GLSL3,
@@ -8722,8 +8900,25 @@ function renderWithLens(cam) {
     }
     const L = _lens;
     cam.getWorldDirection(_lensV);
-    const focus = (cameraTarget.x - cam.position.x) * _lensV.x + (cameraTarget.y - cam.position.y) * _lensV.y + (cameraTarget.z - cam.position.z) * _lensV.z;
-    L.lens.value.set(cam.near, cam.far, focus, cam.top - cam.bottom);
+    // Focus on what the shot is about: the marble a follow camera is tracking
+    // (the TV angles look past their aim point, so that alone would leave the
+    // pack soft), otherwise the point the camera looks at.
+    const following = STATE.actionCam || STATE.chaseCam || STATE.reverseCam || STATE.tracksideCam || STATE.closeCam || STATE.topCam;
+    const subject = following && STATE.raceStarted ? _camSubject() : null;
+    const at = subject ? subject.pos : cameraTarget;
+    const want = (at.x - cam.position.x) * _lensV.x + (at.y - cam.position.y) * _lensV.y + (at.z - cam.position.z) * _lensV.z;
+    // Pull focus over a few frames rather than snapping (leader changes, cuts).
+    const now = performance.now();
+    const dt = Math.min(0.1, (now - _lensAt) / 1000);
+    _lensAt = now;
+    _lensFocus = Number.isFinite(_lensFocus) && dt < 0.1 ? _lensFocus + (want - _lensFocus) * (1 - Math.pow(0.0005, dt)) : want;
+    // How much depth counts as "near the focus" follows the camera's tilt: a
+    // low camera sees the floor race away into depth, a high one barely at
+    // all. Scaled so the same share of the screen stays sharp either way
+    // (1 at the classic 35° overview).
+    const cot = Math.sqrt(Math.max(0, 1 - _lensV.y * _lensV.y)) / Math.max(0.05, -_lensV.y);
+    const reach = (cam.top - cam.bottom) * Math.min(4, Math.max(0.7, cot / 1.414));
+    L.lens.value.set(cam.near, cam.far, _lensFocus, reach);
     L.maxR.value = Math.max(2, h * 0.0085);
     L.blurMat.uniforms.uPx.value.set(1 / w, 1 / h);
     L.blurMat.uniforms.uLod.value = Math.min(3, Math.max(0, Math.log2(L.maxR.value * 0.3)));
@@ -10480,6 +10675,7 @@ function animate() {
   // deterministic replay stays on schedule when the tab returns).
   if (document.hidden) return;
   _syncLensStrips();
+  syncEnvironment();
 
   // Between races, with the camera at rest, only flags and markers stir:
   // paint those frames at 30 a second instead of every one.
