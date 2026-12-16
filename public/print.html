@@ -682,13 +682,17 @@ let pv = null;
 function renderPreview() {
   const canvas = $('preview');
   if (!pv) {
+    // Same colour contract as the game: values pass straight through, and
+    // light intensities are the pre-physical ones (× π in today's units).
+    THREE.ColorManagement.enabled = false;
     const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+    renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
     renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 2));
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(0x05070c);
     const cam = new THREE.PerspectiveCamera(45, 2, 0.1, 4000);
-    scene.add(new THREE.AmbientLight(0xffffff, 0.55));
-    const sun = new THREE.DirectionalLight(0xffffff, 0.8);
+    scene.add(new THREE.AmbientLight(0xffffff, 0.55 * Math.PI));
+    const sun = new THREE.DirectionalLight(0xffffff, 0.8 * Math.PI);
     sun.position.set(60, 120, 40);
     scene.add(sun);
     pv = { renderer, scene, cam, group: null, yaw: 0.7, pitch: 0.9, dist: 120, target: new THREE.Vector3() };

@@ -575,6 +575,11 @@ const PAINT_COLORS = [
 // =========================================================
 // SCENE
 // =========================================================
+// This world's colours — every hex value, every painted texture — were chosen
+// by eye on a renderer that did no colour management, and tone mapping is the
+// only transform between them and the screen. Keep that contract on current
+// three.js: values in are values lit; the canvas gets them unconverted.
+THREE.ColorManagement.enabled = false;
 const scene = new THREE.Scene();
 // Background is transparent — the CSS body gradient (light blue → light tan) shows
 // through. Fog tints distant geometry to blend with the upper part of the gradient
@@ -680,7 +685,10 @@ renderer.setSize(window.innerWidth, window.innerHeight);
 // framebuffers that exceed GPU memory limits and prevent the page from rendering.
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 renderer.shadowMap.enabled = true;
-renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.shadowMap.type = THREE.PCFShadowMap; // soft-filtered in current three.js (PCFSoftShadowMap is gone)
+// The wooden world's colours are authored for a renderer that passes values
+// straight through (see LIGHT_UNITS below): no input decode, no output encode.
+renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
 // Clear with transparent so the body's CSS gradient shows through.
 renderer.setClearColor(0x000000, 0);
 // Slightly more cinematic tone mapping
@@ -763,10 +771,13 @@ function applyQuality(recompile) {
 applyQuality(false);
 
 // Soft warm ambient — kept low so directional light creates strong contrast
-scene.add(new THREE.AmbientLight(0xfff0d8, 0.38));
+// Light intensities below are the values the look was tuned with on the old
+// renderer, whose lights were π brighter than today's physical units.
+const LIGHT_UNITS = Math.PI;
+scene.add(new THREE.AmbientLight(0xfff0d8, 0.38 * LIGHT_UNITS));
 
 // Warm key light (sunlit playroom warmth)
-const sun = new THREE.DirectionalLight(0xfff4d6, 1.15);
+const sun = new THREE.DirectionalLight(0xfff4d6, 1.15 * LIGHT_UNITS);
 sun.position.set(25, 45, 18);
 sun.castShadow = true;
 // Mobile devices have lower texture limits + memory budgets — use a smaller shadow
@@ -785,12 +796,12 @@ sun.shadow.normalBias = 0.02;
 scene.add(sun);
 
 // Cool fill from opposite side
-const fill = new THREE.DirectionalLight(0xb0c4de, 0.22);
+const fill = new THREE.DirectionalLight(0xb0c4de, 0.22 * LIGHT_UNITS);
 fill.position.set(-18, 12, -12);
 scene.add(fill);
 
 // Warm rim from below
-const rim = new THREE.DirectionalLight(0xd99060, 0.15);
+const rim = new THREE.DirectionalLight(0xd99060, 0.15 * LIGHT_UNITS);
 rim.position.set(-5, -8, 12);
 scene.add(rim);
 
@@ -4611,7 +4622,7 @@ function _skinEnvMap() {
 function _conditionSkinTexture(tex) {
   if (!tex || tex.__skinFixed) return;
   tex.__skinFixed = true;
-  tex.encoding = THREE.LinearEncoding;
+  tex.colorSpace = THREE.NoColorSpace;
   tex.anisotropy = _maxAniso;
   tex.generateMipmaps = true;
   tex.minFilter = THREE.LinearMipmapLinearFilter;
