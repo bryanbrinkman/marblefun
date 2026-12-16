@@ -17,7 +17,7 @@ jobs:
     steps:
       - name: DNS (A / AAAA / CNAME) for both hosts
         run: |
-          # run: 40
+          # run: 41
           for h in marblerun.fun www.marblerun.fun marblefun.fly.dev; do
             echo "=== $h"
             for t in A AAAA CNAME; do echo "-- $t"; dig +short "$t" "$h" @1.1.1.1 || true; done
@@ -53,6 +53,13 @@ jobs:
             echo "--- manifest img2x entries"; curl -4 -sS --max-time 20 "https://$h/marbles/manifest.json" | grep -o '@2x.webp' | wc -l
             echo "--- cache headers"; curl -4 -sS -o /dev/null -D - --max-time 20 "https://$h/viewer.js" | grep -i 'cache-control\|last-modified\|etag' || true
           done
+      - name: Page weight on the wire (compression + caching per asset)
+        continue-on-error: true
+        run: |
+          for u in / /marble_run.html /vendor/three.min.js /vendor/GLTFLoader.js /viewer.js /viewer.css /logo.png /textures/wood-v.png /marbles/manifest.json /marbles/thumb/1.webp; do
+            curl -4 -sS -o /dev/null --max-time 20 -H 'Accept-Encoding: br, gzip' -w "WEIGHT $u code=%{http_code} wire=%{size_download} enc=%header{content-encoding} cache=%header{cache-control} ttfb=%{time_starttransfer}\n" "https://marblerun.fun$u" || true
+          done
+          echo "WEIGHT health $(curl -4 -sS --max-time 20 https://marblerun.fun/api/health)"
       - name: HTTP over IPv6 (if the runner has it)
         continue-on-error: true
         run: |
