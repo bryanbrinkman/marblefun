@@ -5056,7 +5056,7 @@ function _brightenSkinMaterial(mat) {
       mat.premultipliedAlpha = false;
       mat.metalness = 0;
       mat.roughness = 0.04;
-      mat.envMapIntensity = 1.5;
+      mat.envMapIntensity = 0.75;
       if (mat.emissive) { mat.emissive.set(0x000000); mat.emissiveMap = null; }
       if ('clearcoat' in mat) mat.clearcoat = 0; // one sharp reflection, not two
     } else {
@@ -5717,7 +5717,7 @@ function _glassCoatMaterial() {
   if (!env) return null;
   _glassCoat = new THREE.MeshStandardMaterial({
     color: 0x000000, roughness: 0.05, metalness: 0,
-    envMap: env, envMapIntensity: 1.1,
+    envMap: env, envMapIntensity: 0.7,
     transparent: true, opacity: 0.04, depthWrite: false,
     blending: THREE.CustomBlending, blendEquation: THREE.AddEquation,
     blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor,
@@ -8789,27 +8789,33 @@ function _syncLensStrips() {
 setTiltShift(_tiltShiftOn);
 
 // ---- depth of field ---------------------------------------------------------
-// Three steps a frame: the scene is drawn into an off-screen HDR target with
-// its depth; a half-resolution pass gathers a blurred copy, each pixel
-// spreading as far as its distance from the focal plane says; and the final
-// pass mixes sharp and blurred by that same distance, then applies the tone
-// mapping the scene's materials would have applied themselves. The camera is
-// orthographic, so depth is simply distance along the view direction.
+// Three steps a frame: the scene is drawn into an off-screen target with its
+// depth; a half-resolution pass gathers a blurred copy, each pixel spreading
+// as far as its distance from the focal plane says; and the final pass mixes
+// sharp and blurred by that same distance. The camera is orthographic, so
+// depth is simply distance along the view direction.
+//
+// The off-screen target must look exactly like the canvas to the materials:
+// three.js only tone-maps in the material when drawing to the canvas (or an
+// XR target), and tone-mapping afterwards instead would also hit the things
+// that opt out of it — the marbles' painted layers, lane markers, highlights
+// — and wash them out. So the target carries the XR flag, whose only effects
+// in this three.js build are "tone-map in the material" and "encode for the
+// target's own colour space" (set to the canvas's).
 let _lens = null;
 let _lensFocus = NaN, _lensAt = 0;
 const _lensV = new THREE.Vector3(), _lensSize = new THREE.Vector2();
 function _buildLens(w, h) {
-  if (!(renderer.extensions.has('EXT_color_buffer_float') || renderer.extensions.has('EXT_color_buffer_half_float'))) return null;
   const sceneRT = new THREE.WebGLRenderTarget(w, h, {
-    type: THREE.HalfFloatType,
     samples: 4,
     depthTexture: new THREE.DepthTexture(w, h),
     generateMipmaps: true,
     minFilter: THREE.LinearMipmapLinearFilter,
     magFilter: THREE.LinearFilter,
   });
+  sceneRT.isXRRenderTarget = true;
+  sceneRT.texture.colorSpace = renderer.outputColorSpace;
   const blurRT = new THREE.WebGLRenderTarget(Math.max(1, w >> 1), Math.max(1, h >> 1), {
-    type: THREE.HalfFloatType,
     count: 2, // blurred colour, and how far the blur reached
     depthBuffer: false,
     minFilter: THREE.LinearFilter,
@@ -8857,7 +8863,7 @@ function _buildLens(w, h) {
       }`,
   });
   const outMat = new THREE.ShaderMaterial({
-    depthTest: false, depthWrite: false,
+    depthTest: false, depthWrite: false, toneMapped: false,
     uniforms: { tColor: { value: sceneRT.texture }, tDepth: { value: sceneRT.depthTexture }, tBlur: { value: blurRT.textures[0] }, tSpread: { value: blurRT.textures[1] }, uLens: lens, uMaxR: maxR },
     vertexShader: `varying vec2 vUv;
       void main() { vUv = position.xy * 0.5 + 0.5; gl_Position = vec4(position.xy, 0.0, 1.0); }`,
@@ -8866,14 +8872,9 @@ function _buildLens(w, h) {
       ${COC}
       void main() {
         float spread = max(texture2D(tSpread, vUv).r * uMaxR, cocOf(texture2D(tDepth, vUv).r));
-        vec4 c = mix(texture2D(tColor, vUv), texture2D(tBlur, vUv), smoothstep(0.5, 2.2, spread));
-        // Colour is premultiplied by coverage (the page shows through the sky):
-        // tone-map the colour itself, then put the coverage back.
-        float a = clamp(c.a, 0.0, 1.0);
-        gl_FragColor = vec4(a > 0.0001 ? c.rgb / c.a : vec3(0.0), a);
-        #include <tonemapping_fragment>
-        #include <colorspace_fragment>
-        gl_FragColor.rgb *= a;
+        // Colour stays premultiplied by coverage throughout (the page shows
+        // through the sky), so sharp and blurred mix directly.
+        gl_FragColor = mix(texture2D(tColor, vUv), texture2D(tBlur, vUv), smoothstep(0.5, 2.2, spread));
       }`,
   });
   const mk = (mat) => { const sc = new THREE.Scene(); const m = new THREE.Mesh(tri, mat); m.frustumCulled = false; sc.add(m); return sc; };
@@ -8896,7 +8897,6 @@ function renderWithLens(cam) {
     if (!_lens || _lens.w !== w || _lens.h !== h) {
       _disposeLens();
       _lens = _buildLens(w, h);
-      if (!_lens) throw new Error('no float render targets');
     }
     const L = _lens;
     cam.getWorldDirection(_lensV);
