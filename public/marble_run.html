@@ -755,6 +755,8 @@ function applyQuality(recompile) {
   renderer.setPixelRatio(_lowQ ? Math.min(maxDpr, 1) : maxDpr);
   renderer.shadowMap.enabled = !_lowQ;
   renderer.setSize(window.innerWidth, window.innerHeight);
+  // Shadow flags are part of the merged world: a tier change re-merges it.
+  if (recompile) _unbakeWorld(false);
   if (recompile && typeof scene !== 'undefined' && scene) {
     scene.traverse((o) => {
       if (!o.material) return;
@@ -2273,23 +2275,35 @@ function clearWorld() {
   worldObjects.length = 0;
 }
 
-// ---- static-world bake (low-quality tier) ---------------------------------------
-// A course is ~2,300 individual meshes (every block, wall segment and stripe
-// its own draw call) — 2,500+ draw calls a frame, which is what makes phones
-// crawl. Once the construct-up intro has finished, the low tier merges every
-// static, opaque, single-material mesh into one mesh per material signature
-// (texture + surface params), baking each piece's tint into vertex colours and
-// its transform into the vertices. Draw calls drop by an order of magnitude.
+// ---- static-world bake ------------------------------------------------------
+// A course is ~9,000 individual meshes (every block, wall segment and stripe
+// its own draw call), drawn twice a frame when shadows are on — 17,000 draw
+// calls, which is what the frame time goes on. Once the construct-up intro
+// has finished, every static, opaque piece is merged into one mesh per
+// material signature (texture + surface params + shadow flags) per region of
+// the course, with each piece's tint baked into vertex colours and its
+// transform into the vertices. Draw calls drop by two orders of magnitude.
 //
-// The originals stay in the scene, invisible: the physics never reads meshes,
-// but the print export walks them, and nothing
+// The merge runs a few milliseconds a frame (see maybeBakeWorld) and swaps in
+// when complete, so nothing hitches. On the full tier it also bakes ambient
+// occlusion into the vertex colours: creases where pieces meet are darkened
+// from a coarse occupancy grid of the course (_buildAO).
+//
+// The originals stay in the scene, invisible: the print export walks them,
+// the occlusion x-ray borrows them back one at a time (_bakeCut), and nothing
 // about the course data changes. Animated pieces (gate, fans, flags, marbles,
-// anything transparent or multi-material) are left alone. The bake is undone
-// before a collapse (pieces must tumble individually), when the world is
-// cleared, or if the quality tier is switched back up.
+// anything transparent) are left alone. The bake is undone before a collapse
+// (pieces must tumble individually), when the world is cleared, and when the
+// quality tier changes (shadow flags are part of the merge).
 let _worldBaked = false;
+let _bakeJob = null;      // in-flight incremental bake (a generator)
+let _bakeSkipLen = -1;    // worldObjects.length at which a bake found nothing to merge
+let _shadowsDirty = true; // the shadow map needs redrawing (see updateShadows)
 const _bakedMeshes = [];
 const _bakedHidden = [];
+const _worldBounds = new THREE.Box3(); // extent of the merged course (shadow fit)
+const BAKE_CHUNK = 64;    // world units per region — keeps frustum culling useful in close-ups
+const BAKE_AO = 0.55;     // how dark a fully enclosed crease gets (0 = off)
 function _bakeExcluded() {
   const ex = new Set();
   if (startGateMesh) startGateMesh.traverse((n) => ex.add(n));
@@ -2311,15 +2325,150 @@ function _bakeKey(mat) {
     mat.alphaTest || 0,
   ].join('|');
 }
-function _bakeWorld() {
-  if (_worldBaked || window.__headlessNoGL) return;
+// Occupancy grid of the course for ambient occlusion: one bit per 0.25-unit
+// voxel, set where there is geometry. Triangles are sampled into it; boxes
+// are also filled solid, so a sample that lands deep inside a neighbouring
+// block still counts. Returns occ(x, y, z, nx, ny, nz) in 0..1 — how enclosed
+// a surface point is — or null when the course is too big to grid.
+function* _buildAO(meshes, bounds) {
+  let h = 0.25;
+  const size = new THREE.Vector3();
+  bounds.getSize(size);
+  let nx, ny, nz;
+  for (;;) {
+    nx = Math.ceil(size.x / h) + 8; ny = Math.ceil(size.y / h) + 8; nz = Math.ceil(size.z / h) + 8;
+    if (nx * ny * nz <= 1.6e8) break; // 20 MB of bits at most
+    h *= 1.5;
+    if (h > 1) return null;
+  }
+  const ox = bounds.min.x - 4 * h, oy = bounds.min.y - 4 * h, oz = bounds.min.z - 4 * h;
+  const bits = new Uint8Array(Math.ceil((nx * ny * nz) / 8));
+  const inv = 1 / h;
+  const mark = (x, y, z) => {
+    const ix = ((x - ox) * inv) | 0, iy = ((y - oy) * inv) | 0, iz = ((z - oz) * inv) | 0;
+    if (ix < 0 || iy < 0 || iz < 0 || ix >= nx || iy >= ny || iz >= nz) return;
+    const i = (iz * ny + iy) * nx + ix;
+    bits[i >> 3] |= 1 << (i & 7);
+  };
+  const im = new THREE.Matrix4();
+  const box = new THREE.Box3();
+  const step = h * 0.7;
+  let world = new Float32Array(4096);
+  let work = 0;
+  for (const n of meshes) {
+    const geo = n.geometry;
+    const pos = geo.attributes.position;
+    const e = n.matrixWorld.elements;
+    const P = geo.parameters;
+    // Solid fill for boxes: every voxel whose centre is inside.
+    let solid = false;
+    if (geo.type === 'BoxGeometry' && P) {
+      const sx = Math.hypot(e[0], e[1], e[2]), sy = Math.hypot(e[4], e[5], e[6]), sz = Math.hypot(e[8], e[9], e[10]);
+      const hx = P.width / 2, hy = P.height / 2, hz = P.depth / 2;
+      solid = P.width * sx >= 2 * h && P.height * sy >= 2 * h && P.depth * sz >= 2 * h;
+      box.copy(geo.boundingBox).applyMatrix4(n.matrixWorld);
+      const i0 = Math.max(0, Math.floor((box.min.x - ox) * inv)), i1 = Math.min(nx - 1, Math.floor((box.max.x - ox) * inv));
+      const j0 = Math.max(0, Math.floor((box.min.y - oy) * inv)), j1 = Math.min(ny - 1, Math.floor((box.max.y - oy) * inv));
+      const k0 = Math.max(0, Math.floor((box.min.z - oz) * inv)), k1 = Math.min(nz - 1, Math.floor((box.max.z - oz) * inv));
+      const m = im.copy(n.matrixWorld).invert().elements;
+      for (let k = k0; k <= k1; k++) {
+        const z = oz + (k + 0.5) * h;
+        for (let j = j0; j <= j1; j++) {
+          const y = oy + (j + 0.5) * h;
+          const bx = m[4] * y + m[8] * z + m[12], by = m[5] * y + m[9] * z + m[13], bz = m[6] * y + m[10] * z + m[14];
+          let i = (k * ny + j) * nx + i0;
+          for (let ii = i0; ii <= i1; ii++, i++) {
+            const x = ox + (ii + 0.5) * h;
+            const lx = m[0] * x + bx, ly = m[1] * x + by, lz = m[2] * x + bz;
+            if (lx > -hx && lx < hx && ly > -hy && ly < hy && lz > -hz && lz < hz) bits[i >> 3] |= 1 << (i & 7);
+          }
+        }
+        work += (j1 - j0 + 1) * (i1 - i0 + 1);
+        if (work > 60000) { work = 0; yield; }
+      }
+    }
+    if (solid) continue;
+    // Everything else (and boxes thinner than two voxels): sample the surface.
+    const vc = pos.count;
+    if (world.length < vc * 3) world = new Float32Array(vc * 3);
+    for (let i = 0; i < vc; i++) {
+      const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+      world[i * 3] = e[0] * x + e[4] * y + e[8] * z + e[12];
+      world[i * 3 + 1] = e[1] * x + e[5] * y + e[9] * z + e[13];
+      world[i * 3 + 2] = e[2] * x + e[6] * y + e[10] * z + e[14];
+    }
+    const idx = geo.index;
+    const tc = (idx ? idx.count : vc) / 3;
+    for (let t = 0; t < tc; t++) {
+      const a = (idx ? idx.getX(t * 3) : t * 3) * 3, b = (idx ? idx.getX(t * 3 + 1) : t * 3 + 1) * 3, c = (idx ? idx.getX(t * 3 + 2) : t * 3 + 2) * 3;
+      const ax = world[a], ay = world[a + 1], az = world[a + 2];
+      const ux = world[b] - ax, uy = world[b + 1] - ay, uz = world[b + 2] - az;
+      const vx = world[c] - ax, vy = world[c + 1] - ay, vz = world[c + 2] - az;
+      const len = Math.max(Math.hypot(ux, uy, uz), Math.hypot(vx, vy, vz), Math.hypot(ux - vx, uy - vy, uz - vz));
+      const N = Math.min(160, Math.max(1, Math.ceil(len / step)));
+      for (let i = 0; i <= N; i++) {
+        const s = i / N;
+        for (let j = 0; j <= N - i; j++) {
+          const r = j / N;
+          mark(ax + ux * s + vx * r, ay + uy * s + vy * r, az + uz * s + vz * r);
+        }
+      }
+      work += (N + 1) * (N + 2) / 2 + 8;
+      if (work > 60000) { work = 0; yield; }
+    }
+  }
+  const at = (x, y, z) => {
+    const ix = ((x - ox) * inv) | 0, iy = ((y - oy) * inv) | 0, iz = ((z - oz) * inv) | 0;
+    if (ix < 0 || iy < 0 || iz < 0 || ix >= nx || iy >= ny || iz >= nz) return 0;
+    const i = (iz * ny + iy) * nx + ix;
+    return (bits[i >> 3] >> (i & 7)) & 1;
+  };
+  // Fourteen samples in the hemisphere over the surface: straight out at two
+  // distances, and three rings of four leaning away from the normal — close
+  // in for creases, far out for "tucked under the track" and "between two
+  // towers". Nearer samples weigh more. The nearest sits a voxel and a half
+  // off the surface so a face never shades itself. The response is eased so
+  // an open floor beside a low wall stays bright and only real enclosure
+  // darkens.
+  const d0 = h * 1.6, d2 = 2.6;
+  const k0 = h * 1.5, k1 = 0.8, k2x = 1.3, k2n = 2.2;
+  return (x, y, z, ax, ay, az) => {
+    // two tangents
+    let tx, ty, tz;
+    if (Math.abs(ay) < 0.9) { const l = 1 / Math.hypot(az, ax); tx = az * l; ty = 0; tz = -ax * l; }
+    else { const l = 1 / Math.hypot(ay, az); tx = 0; ty = -az * l; tz = ay * l; }
+    const bx = ay * tz - az * ty, by = az * tx - ax * tz, bz = ax * ty - ay * tx;
+    let o = at(x + ax * d0, y + ay * d0, z + az * d0) + 0.5 * at(x + ax * d2, y + ay * d2, z + az * d2);
+    o += at(x + (ax + tx) * k0, y + (ay + ty) * k0, z + (az + tz) * k0);
+    o += at(x + (ax - tx) * k0, y + (ay - ty) * k0, z + (az - tz) * k0);
+    o += at(x + (ax + bx) * k0, y + (ay + by) * k0, z + (az + bz) * k0);
+    o += at(x + (ax - bx) * k0, y + (ay - by) * k0, z + (az - bz) * k0);
+    o += 0.75 * at(x + (ax + tx) * k1, y + (ay + ty) * k1, z + (az + tz) * k1);
+    o += 0.75 * at(x + (ax - tx) * k1, y + (ay - ty) * k1, z + (az - tz) * k1);
+    o += 0.75 * at(x + (ax + bx) * k1, y + (ay + by) * k1, z + (az + bz) * k1);
+    o += 0.75 * at(x + (ax - bx) * k1, y + (ay - by) * k1, z + (az - bz) * k1);
+    o += 0.5 * at(x + ax * k2n + tx * k2x, y + ay * k2n + ty * k2x, z + az * k2n + tz * k2x);
+    o += 0.5 * at(x + ax * k2n - tx * k2x, y + ay * k2n - ty * k2x, z + az * k2n - tz * k2x);
+    o += 0.5 * at(x + ax * k2n + bx * k2x, y + ay * k2n + by * k2x, z + az * k2n + bz * k2x);
+    o += 0.5 * at(x + ax * k2n - bx * k2x, y + ay * k2n - by * k2x, z + az * k2n - bz * k2x);
+    const t = Math.min(1, Math.max(0, (o / 10.5 - 0.14) / 0.6));
+    return t * t * (3 - 2 * t);
+  };
+}
+function* _bakeSteps() {
+  const t0 = performance.now();
+  let cpu = 0, tick = performance.now();
   const excluded = _bakeExcluded();
-  const groups = new Map(); // key -> { mat, parts: [{ n, mat, start, count }], verts, idx }
+  const groups = new Map(); // key -> { mat, cast, receive, parts: [{ n, mat, start, count }], verts, idx }
   const seen = new Set(); // worldObjects nest (a group AND its children are listed) — visit each mesh once
   const bakeable = (m) =>
     m && !m.transparent && !(m.opacity != null && m.opacity < 1) && !m.wireframe && !m.vertexColors &&
     (m.isMeshStandardMaterial || m.isMeshLambertMaterial || m.isMeshPhongMaterial);
   const hidden = []; // meshes whose every part got merged
+  const shadows = !_lowQ;
+  const bounds = new THREE.Box3();
+  const box = new THREE.Box3();
+  const cen = new THREE.Vector3();
   for (const obj of worldObjects) {
     // Marbles move: neither the ball nor anything riding on it (skin model,
     // gloss shell, lane marker — its children) can be merged into the static
@@ -2327,46 +2476,85 @@ function _bakeWorld() {
     if (obj.userData && obj.userData.isMarble) continue;
     obj.updateMatrixWorld(true);
     obj.traverse((n) => {
-      if (!n.isMesh || !n.geometry || !n.material || seen.has(n)) return;
+      if (!n.isMesh || n.isInstancedMesh || n.isSkinnedMesh || !n.geometry || !n.material || seen.has(n)) return;
       seen.add(n);
       if (excluded.has(n) || (n.userData && (n.userData.isMarble || n.userData.noBake))) return;
-      if (!n.visible) return;
+      // A piece the x-ray is fading right now wears its fade material and is
+      // merged from its real one; it is cut back out when the bake lands.
+      const ghosted = _ghostedMeshes.has(n) && n.userData._origMat;
+      if (!n.visible && !ghosted) return;
+      const material = ghosted ? n.userData._origMat : n.material;
       const geo = n.geometry;
       const pos = geo.attributes.position;
-      if (!pos || pos.count > 20000) return; // leave huge one-offs (table top etc.) as they are
+      if (!pos || pos.count > 20000) return; // leave huge one-offs as they are
       const vc = pos.count;
       const total = geo.index ? geo.index.count : vc;
       // Multi-material meshes (the letter blocks: one material per face) merge
       // per face group; single-material meshes as one part.
-      const parts = Array.isArray(n.material)
-        ? (geo.groups || []).map((gr) => ({ mat: n.material[gr.materialIndex], start: gr.start, count: gr.count === Infinity ? total - gr.start : gr.count }))
-        : [{ mat: n.material, start: 0, count: total }];
+      const parts = Array.isArray(material)
+        ? (geo.groups || []).map((gr) => ({ mat: material[gr.materialIndex], start: gr.start, count: gr.count === Infinity ? total - gr.start : gr.count }))
+        : [{ mat: material, start: 0, count: total }];
       if (!parts.length || !parts.every((p) => bakeable(p.mat))) return;
+      if (!geo.boundingBox) geo.computeBoundingBox();
+      box.copy(geo.boundingBox).applyMatrix4(n.matrixWorld);
+      bounds.union(box);
+      box.getCenter(cen);
+      const cast = shadows && n.castShadow, receive = shadows && n.receiveShadow;
+      const tag = `|${cast ? 'c' : '-'}${receive ? 'r' : '-'}`;
+      const chunk = `${Math.floor(cen.x / BAKE_CHUNK)},${Math.floor(cen.z / BAKE_CHUNK)}`;
+      // Spindly pieces (posts, poles, pegs) take no occlusion: a handful of
+      // vertices around a thin cylinder just turns it stripy.
+      box.getSize(cen);
+      const thin = (cen.x < 0.7 ? 1 : 0) + (cen.y < 0.7 ? 1 : 0) + (cen.z < 0.7 ? 1 : 0) >= 2;
       for (const p of parts) {
-        const key = _bakeKey(p.mat);
+        const key = _bakeKey(p.mat) + tag;
         let g = groups.get(key);
         if (!g) {
-          g = { mat: p.mat, parts: [], verts: 0, idx: 0 };
+          g = { mat: p.mat, cast, receive, parts: [], verts: 0, idx: 0 };
           groups.set(key, g);
         }
-        g.parts.push({ n, mat: p.mat, start: p.start, count: p.count });
+        g.parts.push({ n, mat: p.mat, start: p.start, count: p.count, chunk, thin });
         g.verts += vc;
         g.idx += p.count;
       }
       hidden.push(n);
     });
   }
-  if (hidden.length < 50) return; // nothing worth merging
-  const nm = new THREE.Matrix3();
-  const v = new THREE.Vector3();
+  if (hidden.length < 50) { _bakeSkipLen = worldObjects.length; return; } // nothing worth merging
+  // A material that covers a lot of the course is split by region so close-up
+  // cameras can cull most of it; small ones stay whole (one draw call each).
+  const batches = [];
   for (const g of groups.values()) {
+    if (g.verts < 120000) { batches.push(g); continue; }
+    const byChunk = new Map();
+    for (const part of g.parts) {
+      let c = byChunk.get(part.chunk);
+      if (!c) byChunk.set(part.chunk, (c = { mat: g.mat, cast: g.cast, receive: g.receive, parts: [], verts: 0, idx: 0 }));
+      c.parts.push(part);
+      c.verts += part.n.geometry.attributes.position.count;
+      c.idx += part.count;
+    }
+    for (const c of byChunk.values()) batches.push(c);
+  }
+  cpu += performance.now() - tick; yield; tick = performance.now();
+  let occ = null;
+  if (shadows && BAKE_AO > 0) {
+    const ao = _buildAO(hidden, bounds);
+    for (;;) {
+      const r = ao.next();
+      if (r.done) { occ = r.value || null; break; }
+      cpu += performance.now() - tick; yield; tick = performance.now();
+    }
+  }
+  const tAO = cpu;
+  const made = [];
+  const links = new Map(); // original mesh -> [{ mesh, vStart, vCount }]
+  let work = 0;
+  for (const g of batches) {
     const P = new Float32Array(g.verts * 3);
     const N = new Float32Array(g.verts * 3);
     const U = new Float32Array(g.verts * 2);
-    // RGBA: the alpha channel lets the occlusion x-ray cut a single piece out
-    // of the merged mesh (alpha 0 + alphaTest) while its original is shown
-    // with the fade material — see applyGhostOpacity.
-    const C = new Float32Array(g.verts * 4);
+    const C = new Uint8Array(g.verts * 3);
     const I = g.verts > 65535 ? new Uint32Array(g.idx) : new Uint16Array(g.idx);
     let vo = 0, io = 0;
     const ranges = [];
@@ -2374,67 +2562,100 @@ function _bakeWorld() {
       const n = part.n;
       const geo = n.geometry;
       const pos = geo.attributes.position, nor = geo.attributes.normal, uv = geo.attributes.uv;
-      const mw = n.matrixWorld;
-      nm.getNormalMatrix(mw);
+      const e = n.matrixWorld.elements;
+      // Normal matrix = inverse transpose of the upper 3x3 (cofactors do, up
+      // to a scale the normalise removes — and up to sign for a mirrored piece).
+      const det = n.matrixWorld.determinant();
+      const sg = det < 0 ? -1 : 1;
+      const c00 = (e[5] * e[10] - e[6] * e[9]) * sg, c01 = (e[2] * e[9] - e[1] * e[10]) * sg, c02 = (e[1] * e[6] - e[2] * e[5]) * sg;
+      const c10 = (e[6] * e[8] - e[4] * e[10]) * sg, c11 = (e[0] * e[10] - e[2] * e[8]) * sg, c12 = (e[2] * e[4] - e[0] * e[6]) * sg;
+      const c20 = (e[4] * e[9] - e[5] * e[8]) * sg, c21 = (e[1] * e[8] - e[0] * e[9]) * sg, c22 = (e[0] * e[5] - e[1] * e[4]) * sg;
       const col = part.mat.color || { r: 1, g: 1, b: 1 };
+      const cr = Math.min(1, col.r) * 255, cg = Math.min(1, col.g) * 255, cb = Math.min(1, col.b) * 255;
       const cnt = pos.count;
+      const ao = occ && !part.thin;
       for (let i = 0; i < cnt; i++) {
-        v.fromBufferAttribute(pos, i).applyMatrix4(mw);
-        P[(vo + i) * 3] = v.x; P[(vo + i) * 3 + 1] = v.y; P[(vo + i) * 3 + 2] = v.z;
-        if (nor) v.fromBufferAttribute(nor, i).applyMatrix3(nm).normalize();
-        else v.set(0, 1, 0);
-        N[(vo + i) * 3] = v.x; N[(vo + i) * 3 + 1] = v.y; N[(vo + i) * 3 + 2] = v.z;
+        const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+        const wx = e[0] * x + e[4] * y + e[8] * z + e[12], wy = e[1] * x + e[5] * y + e[9] * z + e[13], wz = e[2] * x + e[6] * y + e[10] * z + e[14];
+        const o = (vo + i) * 3;
+        P[o] = wx; P[o + 1] = wy; P[o + 2] = wz;
+        let nx = 0, ny = 1, nz = 0;
+        if (nor) {
+          const a = nor.getX(i), b = nor.getY(i), c = nor.getZ(i);
+          nx = c00 * a + c01 * b + c02 * c; ny = c10 * a + c11 * b + c12 * c; nz = c20 * a + c21 * b + c22 * c;
+          const l = Math.hypot(nx, ny, nz) || 1;
+          nx /= l; ny /= l; nz /= l;
+        }
+        N[o] = nx; N[o + 1] = ny; N[o + 2] = nz;
         if (uv) { U[(vo + i) * 2] = uv.getX(i); U[(vo + i) * 2 + 1] = uv.getY(i); }
-        C[(vo + i) * 4] = col.r; C[(vo + i) * 4 + 1] = col.g; C[(vo + i) * 4 + 2] = col.b; C[(vo + i) * 4 + 3] = 1;
+        const k = ao ? 1 - BAKE_AO * occ(wx, wy, wz, nx, ny, nz) : 1;
+        C[o] = cr * k; C[o + 1] = cg * k; C[o + 2] = cb * k;
       }
-      ranges.push({ n, vStart: vo, vCount: cnt });
-      if (geo.index) {
-        const idx = geo.index;
-        for (let i = 0; i < part.count; i++) I[io + i] = idx.getX(part.start + i) + vo;
-      } else {
-        for (let i = 0; i < part.count; i++) I[io + i] = vo + part.start + i;
+      let list = links.get(n);
+      if (!list) links.set(n, (list = []));
+      list.push({ mesh: null, g, vStart: vo, vCount: cnt });
+      ranges.push(list[list.length - 1]);
+      const idx = geo.index;
+      // A mirrored piece (negative scale) would come out inside-out: flip its winding.
+      const flip = det < 0;
+      for (let i = 0; i < part.count; i += 3) {
+        const a = idx ? idx.getX(part.start + i) : part.start + i;
+        const b = idx ? idx.getX(part.start + i + 1) : part.start + i + 1;
+        const c = idx ? idx.getX(part.start + i + 2) : part.start + i + 2;
+        I[io + i] = a + vo; I[io + i + 1] = (flip ? c : b) + vo; I[io + i + 2] = (flip ? b : c) + vo;
       }
       io += part.count;
       vo += cnt;
+      work += cnt;
+      if (work > 3000) { work = 0; cpu += performance.now() - tick; yield; tick = performance.now(); }
     }
     const merged = new THREE.BufferGeometry();
-    merged.setAttribute('position', new THREE.BufferAttribute(P, 3));
+    const posAttr = new THREE.BufferAttribute(P, 3);
+    posAttr.setUsage(THREE.DynamicDrawUsage); // the x-ray rewrites one piece's span at a time
+    merged.setAttribute('position', posAttr);
     merged.setAttribute('normal', new THREE.BufferAttribute(N, 3));
     merged.setAttribute('uv', new THREE.BufferAttribute(U, 2));
-    const colorAttr = new THREE.BufferAttribute(C, 4);
-    colorAttr.setUsage(THREE.DynamicDrawUsage);
-    merged.setAttribute('color', colorAttr);
+    merged.setAttribute('color', new THREE.BufferAttribute(C, 3, true));
     merged.setIndex(new THREE.BufferAttribute(I, 1));
     merged.computeBoundingSphere();
+    merged.computeBoundingBox();
     const mat = g.mat.clone();
     mat.color.set(0xffffff);
     mat.vertexColors = true;
-    mat.alphaTest = 0.5; // alpha 0 = piece cut out (ghosted via its original), still an opaque draw
     mat.needsUpdate = true;
     const mesh = new THREE.Mesh(merged, mat);
-    mesh.castShadow = false;
-    mesh.receiveShadow = false;
-    mesh.frustumCulled = true;
+    mesh.castShadow = g.cast;
+    mesh.receiveShadow = g.receive;
     mesh.userData.isBaked = true;
-    mesh.userData._alphaDirty = null; // [minVertex, maxVertex] touched this frame
+    mesh.matrixAutoUpdate = false;
+    for (const r of ranges) r.mesh = mesh;
+    made.push(mesh);
+  }
+  // Land it: merged meshes in, originals out — all in the same frame.
+  for (const mesh of made) {
+    mesh.visible = !STATE.trailMode;
     scene.add(mesh);
     _bakedMeshes.push(mesh);
-    for (const r of ranges) r.n.userData._bake = { mesh, vStart: r.vStart, vCount: r.vCount };
   }
   for (const n of hidden) {
-    n.visible = false;
+    n.userData._bake = links.get(n);
     _bakedHidden.push(n);
-    // Free the originals' GPU buffers — the CPU-side geometry stays for
-    // raycasts and re-uploads by itself if the piece is ever shown again.
+    if (_ghostedMeshes.has(n)) { _bakeCut(n, true); continue; } // mid-fade: stays out on its own
+    n.visible = false;
+    // Free the originals' GPU buffers — the CPU-side geometry stays for the
+    // print export and re-uploads by itself if the piece is ever shown again.
     n.geometry.dispose();
   }
-  _worldBaked = _bakedMeshes.length > 0;
-  if (_worldBaked) {
-    _ghostCandidatesDirty = true;
-    console.log(`[marble] low tier: merged ${_bakedHidden.length} pieces into ${_bakedMeshes.length} draw calls`);
-  }
+  _worldBaked = true;
+  _worldBounds.copy(bounds);
+  _ghostCandidatesDirty = true;
+  _shadowsDirty = true;
+  cpu += performance.now() - tick;
+  console.log(`[marble] merged ${hidden.length} pieces into ${made.length} draw calls (${Math.round(cpu)} ms of work${occ ? `, ${Math.round(tAO)} ms of it occlusion` : ''}, over ${Math.round(performance.now() - t0)} ms)`);
 }
 function _unbakeWorld(disposing) {
+  _bakeJob = null;
+  _bakeSkipLen = -1;
   if (!_worldBaked && !_bakedMeshes.length) return;
   for (const mesh of _bakedMeshes) {
     scene.remove(mesh);
@@ -2449,41 +2670,51 @@ function _unbakeWorld(disposing) {
   _bakedHidden.length = 0;
   _worldBaked = false;
   _ghostCandidatesDirty = true;
+  _shadowsDirty = true;
 }
 // Occlusion x-ray on a merged world: a piece that needs fading is cut out of
-// its merged mesh (vertex alpha 0 → alphaTest discards it) and its original
-// mesh is shown again wearing the fade material; when it's back to opaque the
-// cut is healed and the original hidden. Only the touched span of the colour
-// buffer is re-uploaded, once per frame.
-function _bakeSetAlpha(n, alpha) {
-  const b = n.userData && n.userData._bake;
-  if (!b || !b.mesh.geometry) return;
-  const attr = b.mesh.geometry.attributes.color;
-  const arr = attr.array;
-  for (let i = 0; i < b.vCount; i++) arr[(b.vStart + i) * 4 + 3] = alpha;
-  const d = b.mesh.userData._alphaDirty;
-  const lo = b.vStart, hi = b.vStart + b.vCount;
-  b.mesh.userData._alphaDirty = d ? [Math.min(d[0], lo), Math.max(d[1], hi)] : [lo, hi];
-}
-function _flushBakeAlpha() {
-  for (const mesh of _bakedMeshes) {
-    const d = mesh.userData._alphaDirty;
-    if (!d) continue;
-    mesh.userData._alphaDirty = null;
-    const attr = mesh.geometry.attributes.color;
-    attr.updateRange.offset = d[0] * 4;
-    attr.updateRange.count = (d[1] - d[0]) * 4;
+// its merged mesh (its vertices collapse to a point, so it draws nothing and
+// casts no shadow) and its original mesh is shown again wearing the fade
+// material; when it is back to opaque the cut is healed from the original's
+// geometry and the original hidden. Only that piece's span of the vertex
+// buffer is re-uploaded.
+const _bakeV = new THREE.Vector3();
+function _bakeCut(n, cut) {
+  const list = n.userData && n.userData._bake;
+  if (!list) return;
+  for (const b of list) {
+    if (!b.mesh || !b.mesh.geometry) continue;
+    const attr = b.mesh.geometry.attributes.position;
+    const arr = attr.array;
+    const a = b.vStart * 3;
+    if (cut) arr.fill(0, a, a + b.vCount * 3);
+    else {
+      const src = n.geometry.attributes.position;
+      for (let i = 0; i < b.vCount; i++) {
+        _bakeV.fromBufferAttribute(src, i).applyMatrix4(n.matrixWorld);
+        arr[a + i * 3] = _bakeV.x; arr[a + i * 3 + 1] = _bakeV.y; arr[a + i * 3 + 2] = _bakeV.z;
+      }
+    }
+    attr.addUpdateRange(a, b.vCount * 3);
     attr.needsUpdate = true;
   }
+  _shadowsDirty = true;
 }
-// Per frame: bake once the build + intro are done (low tier only), unbake if
-// the tier is switched back up.
-function maybeBakeWorld() {
-  if (_lowQ) {
-    if (!_worldBaked && !_constructing && !_introActive && !_collapseActive && worldObjects.length) _bakeWorld();
-  } else if (_worldBaked) {
-    _unbakeWorld(false);
-  }
+// Per frame: once the build + intro are done, merge the world a few
+// milliseconds at a time. Nothing changes on screen until the merge lands.
+function maybeBakeWorld(frameTime) {
+  if (_worldBaked || window.__headlessNoGL) return;
+  if (_constructing || _introActive || _collapseActive || STATE.trailMode || !worldObjects.length) { _bakeJob = null; return; }
+  if (_bakeSkipLen === worldObjects.length) return;
+  if (!_bakeJob) _bakeJob = _bakeSteps();
+  // A slice of the frame: 7 ms at 60 fps, more when frames are already slow
+  // (the sooner the merge lands, the sooner they stop being slow), less
+  // while marbles are racing.
+  const ms = (frameTime || 0) * 1000;
+  const until = performance.now() + (STATE.raceStarted ? Math.max(3, ms * 0.15) : Math.max(7, ms * 0.3));
+  do {
+    if (_bakeJob.next().done) { _bakeJob = null; break; }
+  } while (performance.now() < until);
 }
 
 function setTrackFromPoints(trackPoints) {
@@ -9544,7 +9775,7 @@ function applyGhostOpacity(mesh, targetOpacity, dt, kAttack, kDecay) {
       _ghostedMeshes.delete(mesh);
       // Merged world: heal the cut-out and tuck the original away again.
       if (mesh.userData._bake && _worldBaked) {
-        _bakeSetAlpha(mesh, 1);
+        _bakeCut(mesh, false);
         mesh.visible = false;
       }
     }
@@ -9554,7 +9785,7 @@ function applyGhostOpacity(mesh, targetOpacity, dt, kAttack, kDecay) {
     // Merged world: cut this piece out of the merged mesh and show the
     // original so it can fade on its own.
     if (mesh.userData._bake && _worldBaked) {
-      _bakeSetAlpha(mesh, 0);
+      _bakeCut(mesh, true);
       mesh.visible = true;
     }
     // Reset opacity to 1.0 (whether single or array) so the lerp starts from opaque.
@@ -9991,7 +10222,7 @@ function animate() {
 
   updateMarbleVisuals(frameTime);
   updateConstructIntro();
-  maybeBakeWorld();
+  maybeBakeWorld(frameTime);
   updateFollowMarker();
   updateLaneMarkers();
   updateGloss();
@@ -10004,7 +10235,6 @@ function animate() {
   updateCamera(frameTime);
   updateLeaderboard();
   updateGhosting(frameTime);
-  _flushBakeAlpha();
   updateGlassCase(frameTime);
   updateCollapse(frameTime);
   updateTrails(frameTime);
