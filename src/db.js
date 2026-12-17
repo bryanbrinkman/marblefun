@@ -70,7 +70,7 @@ CREATE TABLE IF NOT EXISTS perf (
   browser  TEXT NOT NULL,
   os       TEXT NOT NULL,
   input    TEXT NOT NULL,       -- touch | mouse
-  tier     TEXT NOT NULL,       -- full | low | dropped | none
+  tier     TEXT NOT NULL,       -- full | mid | low | dropped | none
   dof      TEXT NOT NULL,       -- gl | css | off
   fps_band INTEGER NOT NULL,    -- average frame rate, in bands of 10
   n        INTEGER NOT NULL DEFAULT 0,

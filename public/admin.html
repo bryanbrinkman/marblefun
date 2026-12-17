@@ -215,7 +215,7 @@
 
       // Frame rates reported by the game page, last 14 days (anonymous counts
       // — see src/perf.js). One line per kind of device, most reports first.
-      const TIER_LABEL = { full: 'Full', low: 'Low', dropped: 'Full → low (auto)', none: 'No 3D' };
+      const TIER_LABEL = { full: 'Full', mid: 'Middle', low: 'Low', dropped: 'Stepped down to low', none: 'No 3D' };
       const DOF_LABEL = { gl: 'in renderer', css: 'CSS strips', off: 'off' };
       async function loadPerf() {
         try {

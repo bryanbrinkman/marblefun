@@ -6,7 +6,7 @@
 //
 // For each engine (all three by default; one that is not installed is
 // skipped, or fails when BROWSERS_REQUIRED=1 as in CI) the real game page is
-// loaded at full quality from a local static server and must:
+// loaded at each quality tier from a local static server and must:
 //   • load without a script error or a shader that fails to compile,
 //   • get a WebGL2 context (three.js r163+ has no WebGL1 path),
 //   • finish merging the course into its few draw calls,
@@ -14,7 +14,7 @@
 //   • put a real picture on the canvas (not one flat colour).
 // It also reports how the depth of field is drawn — in the renderer, or the
 // CSS-strip fallback the page drops to when an engine can't build the
-// off-screen target — and repeats the picture check on the low tier.
+// off-screen target.
 //
 // Playwright's WebKit is Safari's engine built for Linux/Windows/macOS: it
 // catches JavaScript, shader and WebGL-API differences, but it is not an
@@ -83,7 +83,10 @@ async function runEngine(pw, name, base) {
   const notes = [];
   let browser;
   try {
-    browser = await pw[name].launch(LAUNCH[name]);
+    // BROWSERS_HEADED=1 opens real windows (under xvfb in CI): headless
+    // Firefox has no GL at all on a machine without a GPU, headed it can use
+    // the software one.
+    browser = await pw[name].launch({ ...LAUNCH[name], headless: process.env.BROWSERS_HEADED !== '1' });
   } catch (e) {
     const msg = String((e && e.message) || e).split('\n')[0];
     if (process.env.BROWSERS_REQUIRED === '1') throw new Error(`${name} could not be launched: ${msg}`);
@@ -92,24 +95,21 @@ async function runEngine(pw, name, base) {
   }
   const result = { engine: name, version: browser.version() };
   try {
-    for (const tier of ['full', 'low']) {
+    for (const tier of ['full', 'mid', 'low']) {
       const ctx = await browser.newContext({ viewport: { width: 960, height: 600 } });
-      await ctx.addInitScript((low) => {
-        try {
-          localStorage.setItem('marbleLowQ', low);
-        } catch {}
-      }, tier === 'low' ? '1' : '0');
       const page = await ctx.newPage();
       const errors = [];
       const warnings = [];
+      const said = []; // what the page logged about WebGL, for a failure message
       page.on('pageerror', (e) => errors.push(String(e.message).split('\n')[0]));
       page.on('console', (m) => {
         const t = m.text();
+        if (/webgl|context/i.test(t) && said.length < 6) said.push(t.slice(0, 240));
         if (/Shader Error|WebGLProgram|VALIDATE_STATUS|could not compile|INVALID_(OPERATION|ENUM|VALUE)|incomplete/i.test(t)) errors.push(t.slice(0, 300));
         else if (m.type() === 'error' && !/Failed to load resource|favicon/.test(t)) warnings.push(t.slice(0, 200));
         if (/\[marble\] (merged|depth of field)/.test(t)) notes.push(`${tier}: ${t.replace('[marble] ', '').slice(0, 120)}`);
       });
-      await page.goto(`${base}/marble_run.html?track=42&race=5&embed=1`, { waitUntil: 'load', timeout: 120000 });
+      await page.goto(`${base}/marble_run.html?track=42&race=5&embed=1&q=${tier}`, { waitUntil: 'load', timeout: 120000 });
       await page.waitForFunction(() => window.marbleAPI && typeof window.marbleAPI.startRace === 'function', null, { timeout: 180000 });
 
       const gl = await page.evaluate(() => {
@@ -117,7 +117,7 @@ async function runEngine(pw, name, base) {
         const c = renderer.getContext();
         return { webgl2: typeof WebGL2RenderingContext !== 'undefined' && c instanceof WebGL2RenderingContext, version: c.getParameter(c.VERSION), three: THREE.REVISION };
       });
-      assert.ok(gl, `${name}/${tier}: no WebGL context — the page fell back to "no 3D"`);
+      assert.ok(gl, `${name}/${tier}: no WebGL context — the page fell back to "no 3D". The page said: ${said.join(' | ') || '(nothing)'}`);
       assert.ok(gl.webgl2, `${name}/${tier}: the context is not WebGL2 (${gl.version})`);
       if (tier === 'full') Object.assign(result, { gl: gl.version, three: gl.three });
 
@@ -132,21 +132,24 @@ async function runEngine(pw, name, base) {
       await page.waitForFunction(() => marbles.some((m) => m.progress > 0.02), null, { timeout: 360000, polling: 500 });
       await page.waitForTimeout(1500);
 
-      const state = await page.evaluate(() => ({ lowQ: _lowQ, dof: !_tiltShiftOn ? 'off' : _lensInRenderer() ? 'renderer' : 'css strips', lensBroken: _lensBroken, lensBuilt: !!_lens, env: !!scene.environment, shadows: !!renderer.shadowMap.enabled }));
+      const state = await page.evaluate(() => ({ tier: _tierName(), dof: !_tiltShiftOn ? 'off' : _lensInRenderer() ? 'renderer' : 'css strips', lensBroken: _lensBroken, lensBuilt: !!_lens, env: !!scene.environment, shadows: !!renderer.shadowMap.enabled }));
       const picture = await page.evaluate(PICTURE);
       fs.mkdirSync(OUT, { recursive: true });
       await page.screenshot({ path: path.join(OUT, `${name}-${tier}.png`) });
 
       assert.deepStrictEqual(errors, [], `${name}/${tier}: errors on the page`);
       assert.ok(picture.colours >= 25 && picture.drawn >= 3, `${name}/${tier}: the canvas is blank or flat (${JSON.stringify(picture)})`);
-      assert.strictEqual(state.lowQ, tier === 'low');
+      assert.strictEqual(state.tier, tier);
       if (tier === 'full') {
         assert.ok(state.env && state.shadows, `${name}/full: environment light or shadows are off (${JSON.stringify(state)})`);
         result.dof = state.dof;
         result.dofFellBack = state.lensBroken;
         result.merged = `${draw.pieces} pieces → ${draw.merged} draw calls`;
       } else {
-        assert.strictEqual(state.dof, 'css strips', `${name}/low: the low tier should use the CSS blur`);
+        // Middle = the low tier's renderer plus environment light; low has neither.
+        assert.strictEqual(state.env, tier === 'mid', `${name}/${tier}: environment light should be ${tier === 'mid' ? 'on' : 'off'}`);
+        assert.strictEqual(state.shadows, false, `${name}/${tier}: no shadow maps below the full tier`);
+        assert.strictEqual(state.dof, 'css strips', `${name}/${tier}: tiers below full use the CSS blur`);
       }
       result[tier] = picture;
       if (warnings.length) notes.push(`${tier}: console errors (not fatal): ${[...new Set(warnings)].slice(0, 3).join(' | ')}`);
@@ -173,8 +176,8 @@ async function runEngine(pw, name, base) {
       const r = await runEngine(pw, name, base);
       if (!r) continue;
       ran++;
-      console.log(`  ✅ ${name} ${r.version}: draws at full and low quality — ${r.gl}, three r${r.three}, ${r.merged}, depth of field: ${r.dof}`);
-      console.log(`       picture full ${JSON.stringify(r.full)}  low ${JSON.stringify(r.low)}`);
+      console.log(`  ✅ ${name} ${r.version}: draws at full, middle and low quality — ${r.gl}, three r${r.three}, ${r.merged}, depth of field: ${r.dof}`);
+      console.log(`       picture full ${JSON.stringify(r.full)}  middle ${JSON.stringify(r.mid)}  low ${JSON.stringify(r.low)}`);
       for (const n of r.notes) console.log('       ' + n);
       if (r.dofFellBack) {
         // By design the page carries on with the CSS blur — worth knowing, not a failure.

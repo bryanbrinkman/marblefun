@@ -53,6 +53,7 @@ check('a report becomes one countable row, with nothing from the visitor but the
   assert.deepStrictEqual(row, { day: '2026-12-17', browser: 'chrome', os: 'mac', input: 'mouse', tier: 'full', dof: 'gl', fpsBand: 50, fps: 58.4, slow: 2.5, mp: 3.69, bake: 412 });
   assert.strictEqual(normalizeReport({ ...good, fps: 240 }, '', NOW).fpsBand, 120, 'high refresh rates share the top band');
   assert.strictEqual(normalizeReport({ ...good, touch: true }, UA.iphoneSafari, NOW).input, 'touch');
+  assert.strictEqual(normalizeReport({ ...good, tier: 'mid', dof: 'css', touch: true }, UA.iphoneSafari, NOW).tier, 'mid');
   assert.strictEqual(normalizeReport({ ...good, bake: undefined }, '', NOW).bake, null);
   const none = normalizeReport({ v: 1, tier: 'none', touch: true }, UA.androidChrome, NOW);
   assert.deepStrictEqual([none.tier, none.dof, none.fps, none.fpsBand], ['none', 'off', 0, 0], 'a page with no WebGL reports no frame rate');

@@ -11,7 +11,7 @@
 // band). This module is the pure half: validating a report and shaping the
 // summary. The table lives in src/db.js.
 
-const TIERS = ['full', 'low', 'dropped', 'none']; // dropped = started full, the frame-rate watchdog stepped it down; none = no WebGL
+const TIERS = ['full', 'mid', 'low', 'dropped', 'none']; // mid = low-tier renderer with environment light and glass (where phones start); dropped = the frame-rate watchdog stepped it down to low; none = no WebGL
 const DOFS = ['gl', 'css', 'off']; // depth of field in the renderer / CSS blur strips / switched off
 const INPUTS = ['touch', 'mouse'];
 const FPS_BAND = 10; // bands of 10 fps: 0-9, 10-19, …

@@ -32,7 +32,10 @@ jobs:
       - name: Game draws in ${{ matrix.engine }}
         env:
           BROWSERS_REQUIRED: '1'
-        run: node test/browsers.test.js ${{ matrix.engine }}
+          # Real windows on a virtual display: headless Firefox gets no GL
+          # context on a runner without a GPU.
+          BROWSERS_HEADED: ${{ matrix.engine == 'firefox' && '1' || '0' }}
+        run: xvfb-run -a node test/browsers.test.js ${{ matrix.engine }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:

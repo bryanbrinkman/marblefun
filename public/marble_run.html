@@ -626,6 +626,12 @@ setIsoCamera(camYaw, camPitch, camDistance);
 // afterwards. detectLowGfx and the persisted ⚡ choice are defined below —
 // hoisted function + this early init keep the original block readable.
 let _lowQ = false;
+// The middle tier: the low tier's renderer (no shadows, no anti-aliasing, 1×
+// pixels, CSS blur, no baked occlusion) that keeps the cheap half of the full
+// look — light from the environment and glass marbles that reflect it. It is
+// where capable phones and tablets start; the frame-rate watchdog steps it
+// down to plain low if the device can't hold it. Only ever true with _lowQ.
+let _midQ = false;
 let _lowQUserSet = false; // true once the user has picked via the ⚡ button
 // Physics-only mode. The tournament server computes results in a hidden copy
 // of this page; it needs the course's path and the physics, nothing drawn.
@@ -641,15 +647,30 @@ const _coarsePointer = !!(window.matchMedia && window.matchMedia('(pointer: coar
 try {
   const saved = localStorage.getItem('marbleLowQ');
   if (saved === '1' || saved === '0') { _lowQ = saved === '1'; _lowQUserSet = true; }
-  // First visit: phones and tablets start on the low tier regardless of how
+  // First visit: phones and tablets never start on the full tier, however
   // capable their GPU claims to be — shadows + MSAA + 3x DPR on a 6" screen is
   // where the frame rate goes, and the visual difference is negligible at that
-  // size. Desktops auto-pick from device capability (and the fps watchdog
-  // below still drops a struggling one). The ⚡ toggle overrides either way.
-  else _lowQ = _coarsePointer || detectLowGfx();
-} catch (e) { _lowQ = _coarsePointer || detectLowGfx(); }
+  // size. They start on the middle tier unless the device looks clearly weak.
+  // Desktops auto-pick full or low from device capability. The fps watchdog
+  // below still steps a struggling device down, and the ⚡ toggle overrides.
+  else _autoTier();
+} catch (e) { _autoTier(); }
+function _autoTier() {
+  const weak = detectLowGfx();
+  _lowQ = _coarsePointer || weak;
+  _midQ = _coarsePointer && !weak;
+}
+// ?q=full|mid|low tries a tier on this device for one visit (nothing saved,
+// and the watchdog leaves it alone) — for comparing them on a real phone.
+try {
+  const q = new URLSearchParams(location.search).get('q');
+  if (q === 'full' || q === 'mid' || q === 'low') { _lowQ = q !== 'full'; _midQ = q === 'mid'; _lowQUserSet = true; }
+} catch (e) {}
+// Does this tier get the environment light and the glass marbles?
+function _richLook() { return !_lowQ || _midQ; }
+const _tierName = () => (!_lowQ ? 'full' : _midQ ? 'mid' : 'low');
 // State of the once-a-visit performance report (see PERFORMANCE REPORT).
-const _perf = { frames: 0, ms: 0, slow: 0, raceAt: 0, was: false, sent: false, startLow: _lowQ, low: _lowQ, bakeMs: 0 };
+const _perf = { frames: 0, ms: 0, slow: 0, raceAt: 0, was: false, sent: false, startTier: _tierName(), tier: _tierName(), bakeMs: 0 };
 
 let renderer;
 try {
@@ -784,11 +805,12 @@ scene.add(ambient);
 // environment the marbles reflect (warm white overhead, cool at the horizon,
 // wood-brown from below, three soft boxes). Surfaces then differ by which way
 // they face even where the sun doesn't reach — tower sides stop being one
-// flat brown — and everything picks up a faint sheen. The low tier keeps the
-// flat ambient: no environment sampling in its shaders.
+// flat brown — and everything picks up a faint sheen. The middle tier gets it
+// too. The low tier keeps the flat ambient: no environment sampling in its
+// shaders.
 let _envOn = null;
 function syncEnvironment() {
-  const want = !_lowQ && !window.__headlessNoGL;
+  const want = _richLook() && !window.__headlessNoGL;
   if (want === _envOn) return;
   _envOn = want;
   const env = want ? _skinEnvMap() : null;
@@ -4950,6 +4972,9 @@ function _skinEnvMap() {
   _skinEnvTried = true;
   try {
     if (window.__headlessNoGL || !THREE.PMREMGenerator || !renderer || !renderer.render) return null;
+    // The environment is baked into half-float targets; a GPU that cannot
+    // render to those would hand back a black one (and a dark scene).
+    if (renderer.extensions && !renderer.extensions.has('EXT_color_buffer_half_float') && !renderer.extensions.has('EXT_color_buffer_float')) return null;
     const room = new THREE.Scene();
     // Sky dome: warm white above, cool horizon, soft ground below.
     const skyGeo = new THREE.SphereGeometry(10, 24, 16);
@@ -5028,7 +5053,7 @@ function _brightenSkinMaterial(mat) {
   }
   // Low tier: no baked environment (skips the PMREM render targets and the
   // cube-UV sampling in the glass shader entirely); the glass is plain alpha.
-  const env = _lowQ ? null : _skinEnvMap();
+  const env = _richLook() ? _skinEnvMap() : null;
   if (env && 'envMap' in mat) {
     mat.envMap = env;
     mat.envMapIntensity = glass ? 1.5 : 0.55;
@@ -5714,7 +5739,7 @@ function updateMarbleVisuals(dt) {
 // of _brightenSkinMaterial). One material for all of them.
 let _glassCoat = null;
 function _glassCoatMaterial() {
-  if (_lowQ) return null;
+  if (!_richLook()) return null;
   if (_glassCoat) return _glassCoat;
   const env = _skinEnvMap();
   if (!env) return null;
@@ -7085,7 +7110,7 @@ function _podiumShadowTexture() {
 // material only goes dark, so those tiers get a brighter, mostly-dielectric
 // paint in the same hue instead.
 function _podiumMetal(rank) {
-  const env = _lowQ ? null : _skinEnvMap();
+  const env = _richLook() ? _skinEnvMap() : null;
   const hue = [0xe6b53a, 0xd3d9df, 0xc57c46][rank - 1];
   const mat = new THREE.MeshStandardMaterial({
     color: hue,
@@ -8344,6 +8369,7 @@ const lqBtn = document.getElementById('lqBtn');
 if (lqBtn)
   lqBtn.addEventListener('click', () => {
     _lowQ = !_lowQ;
+    _midQ = false; // an explicit choice is full or low
     _lowQUserSet = true;
     if (typeof _fps !== 'undefined') _fps = null; // user decided — stop the auto watchdog
     try { localStorage.setItem('marbleLowQ', _lowQ ? '1' : '0'); } catch (e) {}
@@ -10607,18 +10633,24 @@ let lastTime = performance.now();
 // quietly drop to low after a short measurement. Disarmed if the user made an
 // explicit ⚡ choice or we already start low. Cosmetic only; not persisted, so
 // it re-evaluates each visit.
-let _fps = (_lowQUserSet || _lowQ) ? null : { start: 0, measStart: 0, frames: 0 };
+let _fps = (_lowQUserSet || (_lowQ && !_midQ)) ? null : { start: 0, measStart: 0, frames: 0 };
 function fpsWatch(now) {
   if (!_fps) return;
   if (_fps.start === 0) { _fps.start = now; return; }
   if (now - _fps.start < 1200) return;               // skip boot jank
+  // Judge the tier on the scene as it will be for the rest of the visit: not
+  // while the course is still thousands of separate pieces or being merged.
+  if (!_worldBaked && !STATE.trailMode) { _fps.measStart = 0; return; }
   if (_fps.measStart === 0) { _fps.measStart = now; _fps.frames = 0; return; }
   _fps.frames++;
   const elapsed = now - _fps.measStart;
   if (elapsed > 8000) { _fps.measStart = now; _fps.frames = 0; return; } // tab was backgrounded — remeasure
   if (elapsed >= 4000) {
     const fps = (_fps.frames * 1000) / elapsed;
-    if (fps < 30) { _lowQ = true; applyQuality(true); }
+    // Full has to hold 30. The middle tier has to stay close to what low
+    // would give (it only adds looks), or it isn't worth having: 45.
+    if (!_lowQ && fps < 30) { _lowQ = true; applyQuality(true); }
+    else if (_midQ && fps < 45) { _midQ = false; applyQuality(true); }
     _fps = null; // decided; disarm
   }
 }
@@ -10639,7 +10671,7 @@ function perfSample(now, deltaMs) {
   // Race time only (idle frames are throttled on purpose), once the course
   // merge has settled, and not in the views that draw the scene several times.
   if (STATE.raceStarted !== _perf.was) { _perf.was = STATE.raceStarted; _perf.raceAt = now; }
-  if (_lowQ !== _perf.low) { _perf.low = _lowQ; _perf.frames = _perf.ms = _perf.slow = 0; } // tier changed: measure the new one
+  if (_tierName() !== _perf.tier) { _perf.tier = _tierName(); _perf.frames = _perf.ms = _perf.slow = 0; } // tier changed: measure the new one
   if (!STATE.raceStarted || now - _perf.raceAt < 3000 || document.hidden || _bakeJob || STATE.splitScreen || STATE.trailMode) return;
   if (deltaMs > 1000 || !marbles.some((m) => !m.finished)) return; // a paused tab, or the race is over
   _perf.frames++;
@@ -10649,7 +10681,7 @@ function perfSample(now, deltaMs) {
 }
 function perfReport() {
   const noGL = !!window.__headlessNoGL;
-  const r = { v: 1, tier: noGL ? 'none' : !_lowQ ? 'full' : _perf.startLow || _lowQUserSet ? 'low' : 'dropped', touch: _coarsePointer };
+  const r = { v: 1, tier: noGL ? 'none' : _tierName() !== 'low' ? _tierName() : _perf.startTier === 'low' || _lowQUserSet ? 'low' : 'dropped', touch: _coarsePointer };
   if (noGL) return r;
   const size = renderer.getDrawingBufferSize(new THREE.Vector2());
   r.fps = Math.round((_perf.frames * 10000) / Math.max(1, _perf.ms)) / 10;
