@@ -17,6 +17,7 @@ const { toMasterBuf, makeCommitment, randomMasterSeed } = require('./seeds');
 const { RateLimiter, clientIp } = require('./ratelimit');
 const { createSkinRegistry } = require('./skins');
 const { createThumbnailer, browserRenderer } = require('./thumbs');
+const { normalizeReport, summarize: summarizePerf } = require('./perf');
 
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
 
@@ -265,6 +266,7 @@ async function main() {
   let watchdog = null; // the stall watchdog, once the simulator is up
   let simFailed = false;
   let startTournament = null; // assigned once setup succeeds
+  let perfPrunedDay = null; // last day old performance counts were pruned
 
   // ---- admin API ---------------------------------------------------------
   // All /api/admin/* routes require the ADMIN_TOKEN via the x-admin-token
@@ -494,6 +496,39 @@ async function main() {
         // and what the VM has left (free + swap-free), in MB.
         memory: { rssMb: Math.round(process.memoryUsage().rss / 1048576), freeMb: Math.round(os.freemem() / 1048576), totalMb: Math.round(os.totalmem() / 1048576) },
       });
+    }
+    if (url.pathname === '/api/perf') {
+      // How the game runs on visitors' devices (src/perf.js). POST: one
+      // anonymous report per visit, kept only as a count. GET: the counts,
+      // summed over the last ?days= (default 14) per kind of device.
+      if (req.method === 'POST') {
+        const ua = req.headers['user-agent'];
+        readJsonBody(req, 1024)
+          .then((body) => {
+            const row = normalizeReport(body, ua);
+            if (!row) return sendJSON(res, 400, { ok: false, error: 'not a performance report' });
+            if (db) {
+              db.recordPerf(row);
+              // Keep three months; checked on the first report of each day.
+              if (row.day !== perfPrunedDay) {
+                perfPrunedDay = row.day;
+                db.prunePerf(new Date(Date.now() - 90 * 86400000).toISOString().slice(0, 10));
+              }
+            }
+            return sendJSON(res, 200, { ok: true });
+          })
+          .catch((e) => sendJSON(res, 400, { ok: false, error: e.message || 'bad request' }));
+        return;
+      }
+      const days = Math.max(1, Math.min(90, Number(url.searchParams.get('days')) || 14));
+      const since = new Date(Date.now() - (days - 1) * 86400000).toISOString().slice(0, 10);
+      let summary = { reports: 0, groups: [] };
+      try {
+        if (db) summary = summarizePerf(db.perfRows(since));
+      } catch (e) {
+        console.error('[api] perf failed:', e && e.message);
+      }
+      return sendJSON(res, 200, { days, since, ...summary });
     }
     if (url.pathname === '/api/next') {
       // Convenience for builders: just the upcoming/current race with its

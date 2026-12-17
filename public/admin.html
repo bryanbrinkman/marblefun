@@ -102,6 +102,14 @@
         </div>
       </div>
 
+      <div class="card" id="perfCard" hidden>
+        <h2>How it runs on visitors' devices</h2>
+        <div class="note" id="perfNote" style="margin-bottom:10px">Loading…</div>
+        <div style="overflow-x:auto">
+          <table id="perfTable" style="width:100%; border-collapse:collapse; font-size:13px; white-space:nowrap"></table>
+        </div>
+      </div>
+
       <div class="card" id="tokenCard" hidden>
         <h2>Admin token</h2>
         <div class="field" style="margin-top:0">
@@ -204,6 +212,29 @@
         el('stRaces').textContent = st.racesRun ?? '—';
         el('stRows').textContent = st.resultRows ?? '—';
       }
+
+      // Frame rates reported by the game page, last 14 days (anonymous counts
+      // — see src/perf.js). One line per kind of device, most reports first.
+      const TIER_LABEL = { full: 'Full', low: 'Low', dropped: 'Full → low (auto)', none: 'No 3D' };
+      const DOF_LABEL = { gl: 'in renderer', css: 'CSS strips', off: 'off' };
+      async function loadPerf() {
+        try {
+          const p = await (await fetch('/api/perf?days=14')).json();
+          el('perfCard').hidden = false;
+          const cell = (v, right) => `<td style="padding:5px 10px 5px 0; border-top:1px solid rgba(255,255,255,.08);${right ? ' text-align:right;' : ''}">${v}</td>`;
+          const head = ['Device', 'Quality', 'Blur', 'Reports', 'Avg fps', 'Median', 'Under 30 fps', 'Slow frames', 'Megapixels', 'Merge'];
+          el('perfNote').textContent = p.reports
+            ? `${p.reports} report${p.reports === 1 ? '' : 's'} in the last ${p.days} days — one per visit, after 30 seconds of racing.`
+            : 'No reports yet. Each visit sends one after 30 seconds of racing.';
+          el('perfTable').innerHTML = !p.reports ? '' :
+            '<tr>' + head.map((h, i) => `<th style="text-align:${i > 2 ? 'right' : 'left'}; padding:0 10px 6px 0; opacity:.6; font-weight:600">${h}</th>`).join('') + '</tr>' +
+            p.groups.slice(0, 40).map((g) => '<tr>' +
+              cell(`${g.browser} · ${g.os} · ${g.input}`) + cell(TIER_LABEL[g.tier] || g.tier) + cell(DOF_LABEL[g.dof] || g.dof) + cell(g.reports, 1) +
+              cell(g.avgFps ?? '—', 1) + cell(g.medianFps ?? '—', 1) + cell(g.under30 == null ? '—' : g.under30 + '%', 1) +
+              cell(g.slowFrames == null ? '—' : g.slowFrames + '%', 1) + cell(g.megapixels ?? '—', 1) + cell(g.mergeMs == null ? '—' : g.mergeMs + ' ms', 1) + '</tr>').join('');
+        } catch (e) { /* no server: the card stays hidden */ }
+      }
+      loadPerf();
 
       async function refresh() {
         try {

@@ -63,6 +63,25 @@ CREATE TABLE IF NOT EXISTS race_slots (
   PRIMARY KEY (race_id, slot)
 );
 
+-- How the game ran on visitors' devices (src/perf.js): counts only, one row
+-- per day and kind of device. No address, id or user agent is stored.
+CREATE TABLE IF NOT EXISTS perf (
+  day      TEXT NOT NULL,       -- UTC date, YYYY-MM-DD
+  browser  TEXT NOT NULL,
+  os       TEXT NOT NULL,
+  input    TEXT NOT NULL,       -- touch | mouse
+  tier     TEXT NOT NULL,       -- full | low | dropped | none
+  dof      TEXT NOT NULL,       -- gl | css | off
+  fps_band INTEGER NOT NULL,    -- average frame rate, in bands of 10
+  n        INTEGER NOT NULL DEFAULT 0,
+  fps_sum  REAL NOT NULL DEFAULT 0,
+  slow_sum REAL NOT NULL DEFAULT 0,
+  mp_sum   REAL NOT NULL DEFAULT 0,
+  bake_sum REAL NOT NULL DEFAULT 0,
+  bake_n   INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (day, browser, os, input, tier, dof, fps_band)
+);
+
 CREATE TABLE IF NOT EXISTS results (
   race_id     INTEGER NOT NULL,
   rank        INTEGER NOT NULL,
@@ -615,6 +634,31 @@ class DB {
         timeSec: x.time_sec,
       })),
     }));
+  }
+
+  // ---- performance reports (src/perf.js) -----------------------------------
+
+  // Count one report (a row from perf.normalizeReport).
+  recordPerf(r) {
+    this.db
+      .prepare(
+        `INSERT INTO perf (day, browser, os, input, tier, dof, fps_band, n, fps_sum, slow_sum, mp_sum, bake_sum, bake_n)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)
+         ON CONFLICT (day, browser, os, input, tier, dof, fps_band) DO UPDATE SET
+           n = n + 1, fps_sum = fps_sum + excluded.fps_sum, slow_sum = slow_sum + excluded.slow_sum,
+           mp_sum = mp_sum + excluded.mp_sum, bake_sum = bake_sum + excluded.bake_sum, bake_n = bake_n + excluded.bake_n`
+      )
+      .run(r.day, r.browser, r.os, r.input, r.tier, r.dof, r.fpsBand, r.fps, r.slow, r.mp, r.bake == null ? 0 : r.bake, r.bake == null ? 0 : 1);
+  }
+
+  // The counts from `sinceDay` (YYYY-MM-DD) on.
+  perfRows(sinceDay) {
+    return this.db.prepare(`SELECT * FROM perf WHERE day >= ? ORDER BY day`).all(sinceDay);
+  }
+
+  // Forget counts older than `beforeDay`. Returns how many rows went.
+  prunePerf(beforeDay) {
+    return Number(this.db.prepare(`DELETE FROM perf WHERE day < ?`).run(beforeDay).changes);
   }
 
   // Wipe every record and start the numbering over: the next tournament is

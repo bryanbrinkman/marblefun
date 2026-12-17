@@ -648,6 +648,8 @@ try {
   // below still drops a struggling one). The ⚡ toggle overrides either way.
   else _lowQ = _coarsePointer || detectLowGfx();
 } catch (e) { _lowQ = _coarsePointer || detectLowGfx(); }
+// State of the once-a-visit performance report (see PERFORMANCE REPORT).
+const _perf = { frames: 0, ms: 0, slow: 0, raceAt: 0, was: false, sent: false, startLow: _lowQ, low: _lowQ, bakeMs: 0 };
 
 let renderer;
 try {
@@ -2778,6 +2780,7 @@ function* _bakeSteps() {
   _ghostCandidatesDirty = true;
   _shadowsDirty = true;
   cpu += performance.now() - tick;
+  if (!_perf.bakeMs) _perf.bakeMs = cpu; // the first course's merge goes in the performance report
   console.log(`[marble] merged ${hidden.length} pieces into ${made.length} draw calls (${Math.round(cpu)} ms of work${occ ? `, ${Math.round(tAO)} ms of it occlusion` : ''}, over ${Math.round(performance.now() - t0)} ms)`);
 }
 function _unbakeWorld(disposing) {
@@ -10620,6 +10623,55 @@ function fpsWatch(now) {
   }
 }
 
+// =========================================================
+// PERFORMANCE REPORT
+// =========================================================
+// One anonymous report per visit of how the game actually ran here, so the
+// quality tiers can be set from real devices instead of guesses: the tier,
+// the average frame rate over 30 s of racing, the share of slow frames, how
+// the blur was drawn and how long the course merge took. No id, nothing
+// about the visitor; the server keeps only counts (src/perf.js). Not sent by
+// the server's own simulator, automated browsers, or copies of the page
+// hosted without the API.
+function perfSample(now, deltaMs) {
+  if (_perf.sent) return;
+  if (window.__headlessNoGL) { if (now > 5000) perfSend(); return; }
+  // Race time only (idle frames are throttled on purpose), once the course
+  // merge has settled, and not in the views that draw the scene several times.
+  if (STATE.raceStarted !== _perf.was) { _perf.was = STATE.raceStarted; _perf.raceAt = now; }
+  if (_lowQ !== _perf.low) { _perf.low = _lowQ; _perf.frames = _perf.ms = _perf.slow = 0; } // tier changed: measure the new one
+  if (!STATE.raceStarted || now - _perf.raceAt < 3000 || document.hidden || _bakeJob || STATE.splitScreen || STATE.trailMode) return;
+  if (deltaMs > 1000 || !marbles.some((m) => !m.finished)) return; // a paused tab, or the race is over
+  _perf.frames++;
+  _perf.ms += deltaMs;
+  if (deltaMs > 34) _perf.slow++;
+  if (_perf.ms >= 30000) perfSend();
+}
+function perfReport() {
+  const noGL = !!window.__headlessNoGL;
+  const r = { v: 1, tier: noGL ? 'none' : !_lowQ ? 'full' : _perf.startLow || _lowQUserSet ? 'low' : 'dropped', touch: _coarsePointer };
+  if (noGL) return r;
+  const size = renderer.getDrawingBufferSize(new THREE.Vector2());
+  r.fps = Math.round((_perf.frames * 10000) / Math.max(1, _perf.ms)) / 10;
+  r.slow = Math.round((_perf.slow * 1000) / Math.max(1, _perf.frames)) / 10;
+  r.dof = !_tiltShiftOn ? 'off' : _lensInRenderer() ? 'gl' : 'css';
+  r.mp = Math.round((size.x * size.y) / 10000) / 100;
+  if (_perf.bakeMs) r.bake = Math.round(_perf.bakeMs);
+  return r;
+}
+function perfSend(force) {
+  if (_perf.sent && !force) return null;
+  _perf.sent = true;
+  if (!force && (navigator.webdriver || !/^https?:$/.test(location.protocol))) return null;
+  const body = JSON.stringify(perfReport());
+  try {
+    const blob = new Blob([body], { type: 'application/json' });
+    if (!(navigator.sendBeacon && navigator.sendBeacon('/api/perf', blob)))
+      fetch('/api/perf', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body, keepalive: true }).catch(() => {});
+  } catch (e) {}
+  return body;
+}
+
 // Idle-frame bookkeeping for animate(): has the view changed since last frame?
 let _busyUntil = 0, _paintedAt = 0, _camZoomSeen = 0;
 const _camPosSeen = new THREE.Vector3(), _camQuatSeen = new THREE.Quaternion();
@@ -10642,6 +10694,7 @@ function animate() {
   const now = performance.now();
   fpsWatch(now);
   let frameTime = (now - lastTime) / 1000;
+  perfSample(now, now - lastTime);
   lastTime = now;
   if (frameTime > 0.1) frameTime = 0.1;
 
