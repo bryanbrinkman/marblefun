@@ -41,7 +41,12 @@ async function killBrowser(browser) {
 // course is just its path and the physics, not ~9,000 meshes. Same results —
 // the replay test races identical seeds both ways — at a fraction of the
 // memory and with no idle frame loop. Pass false to build the full scene.
-async function createSimulator({ url, trackSeed, courseGen = 1, headless = true, readyTimeoutMs = 30000, physicsOnly = true }) {
+// `stallStack` (default on) keeps a debugger session attached to the page so
+// that, if it ever stops answering, diagnose() can pause it and read the
+// JavaScript call stack — where it is stuck. The session has to exist before
+// the page hangs (a busy page cannot accept a new one) and costs nothing
+// while no breakpoint is set.
+async function createSimulator({ url, trackSeed, courseGen = 1, headless = true, readyTimeoutMs = 30000, physicsOnly = true, stallStack = true }) {
   const { chromium } = loadPlaywright();
   // --no-sandbox / --disable-dev-shm-usage are required to run Chromium as root
   // in a container with a tiny /dev/shm (else it won't start). No WebGL flags
@@ -53,13 +58,24 @@ async function createSimulator({ url, trackSeed, courseGen = 1, headless = true,
   });
   const page = await browser.newPage();
 
+  // Recent page output, for diagnosing a failed start or a stall. Bounded:
+  // this process runs for weeks.
   const consoleErrors = [];
   const consoleLog = [];
+  const keep = (list, item, max) => {
+    list.push(item);
+    if (list.length > max) list.splice(0, list.length - max);
+  };
+  let crashed = false;
+  page.on('crash', () => {
+    crashed = true;
+    console.error('[sim] the page crashed');
+  });
   page.on('pageerror', (e) => {
-    consoleErrors.push(e.message);
+    keep(consoleErrors, e.message, 50);
     console.error('[sim/page error]', e.message);
   });
-  page.on('console', (m) => consoleLog.push(m.type() + ': ' + m.text()));
+  page.on('console', (m) => keep(consoleLog, m.type() + ': ' + m.text().slice(0, 300), 200));
   page.on('requestfailed', (r) =>
     console.error('[sim/req failed]', r.url(), r.failure() && r.failure().errorText)
   );
@@ -77,6 +93,21 @@ async function createSimulator({ url, trackSeed, courseGen = 1, headless = true,
       return orig.call(this, type, ...rest);
     };
   });
+
+  let cdp = null;
+  const scriptFiles = new Map(); // scriptId → file name
+  if (stallStack) {
+    try {
+      cdp = await page.context().newCDPSession(page);
+      // Which file each script is (call frames only carry the script's id).
+      cdp.on('Debugger.scriptParsed', (ev) => {
+        if (ev.url && scriptFiles.size < 500) scriptFiles.set(ev.scriptId, String(ev.url).split('/').pop().split('?')[0]);
+      });
+      await cdp.send('Debugger.enable');
+    } catch (e) {
+      cdp = null; // not fatal: a stall report just won't have a stack
+    }
+  }
 
   await page.goto(url, { waitUntil: 'domcontentloaded' });
   try {
@@ -127,17 +158,27 @@ async function createSimulator({ url, trackSeed, courseGen = 1, headless = true,
   // tournament froze without a line in the log. A timeout rejects instead,
   // and marks this simulator as wedged so the host replaces it.
   let wedged = null; // the error that wedged it, if any
+  let pending = null; // the call in flight: { what, at }
+  const calls = []; // the last few finished calls: { what, ms, ok }
   const bounded = (promise, ms, what) =>
     new Promise((resolve, reject) => {
+      const mine = { what, at: Date.now() };
+      pending = mine;
+      const settle = (ok) => {
+        keep(calls, { what, ms: Date.now() - mine.at, ok }, 12);
+        if (pending === mine) pending = null;
+      };
       const h = setTimeout(() => {
         wedged = new Error(`${what} timed out after ${ms} ms (simulator page not responding)`);
-        reject(wedged);
+        keep(calls, { what, ms, ok: false, timedOut: true }, 12);
+        reject(wedged); // `pending` stays: the page is still in that call
       }, ms);
       promise.then(
-        (v) => { clearTimeout(h); resolve(v); },
-        (e) => { clearTimeout(h); reject(e); }
+        (v) => { clearTimeout(h); settle(true); resolve(v); },
+        (e) => { clearTimeout(h); settle(false); reject(e); }
       );
     });
+  const within = (promise, ms, fallback) => Promise.race([promise, new Promise((r) => setTimeout(() => r(fallback), ms))]);
   const COURSE_MS = 90000; // a course build
   const RACE_MS = 180000; // a full headless race (maxSimSeconds of physics, fast-forwarded)
 
@@ -198,6 +239,64 @@ async function createSimulator({ url, trackSeed, courseGen = 1, headless = true,
           timeSec: x.timeSec,
         })),
       };
+    },
+
+    // What this simulator was doing, for the record of a stall. TERMINAL:
+    // call it only on a simulator that is about to be closed — reading the
+    // stack means pausing the page. Never throws; every step is bounded.
+    //   pending      the call in flight and how long it has been running
+    //   recentCalls  the calls before it, with their durations
+    //   responsive   whether the page still answers a trivial call
+    //   stack        if it does not: the JavaScript call stack it is stuck in
+    //   heapMb       if it does: its JavaScript heap
+    async diagnose() {
+      const now = Date.now();
+      const out = {
+        wedged: wedged ? wedged.message : null,
+        pending: pending ? { what: pending.what, forMs: now - pending.at } : null,
+        recentCalls: calls.slice(-8),
+        course: { trackSeed: currentTrack, courseGen: currentGen },
+        browserConnected: false,
+        pageClosed: true,
+        pageCrashed: crashed,
+        responsive: false,
+        stack: null,
+        heapMb: null,
+        pageErrors: consoleErrors.slice(-5),
+        pageConsole: consoleLog.slice(-12),
+      };
+      try {
+        out.browserConnected = browser.isConnected();
+        out.pageClosed = page.isClosed();
+        if (!out.browserConnected || out.pageClosed || crashed) return out;
+        const probe = await within(
+          page.evaluate(() => ({ heap: performance.memory ? performance.memory.usedJSHeapSize : null })).catch(() => null),
+          1500,
+          null
+        );
+        if (probe) {
+          out.responsive = true;
+          out.heapMb = probe.heap == null ? null : Math.round(probe.heap / 1048576);
+          return out;
+        }
+        if (!cdp) return out;
+        // The page is busy and not answering: pause it where it stands.
+        const paused = new Promise((resolve) => cdp.once('Debugger.paused', resolve));
+        cdp.send('Debugger.pause').catch(() => {});
+        const ev = await within(paused, 3000, null);
+        if (ev && Array.isArray(ev.callFrames)) {
+          out.stack = ev.callFrames.slice(0, 30).map((f) => {
+            const file = scriptFiles.get(f.location.scriptId) || String(f.url || '').split('/').pop().split('?')[0] || '(evaluated)';
+            return `${f.functionName || '(anonymous)'} @ ${file}:${f.location.lineNumber + 1}:${f.location.columnNumber + 1}`;
+          });
+          await within(cdp.send('Debugger.resume').catch(() => {}), 1500, null);
+        } else {
+          out.stack = ['(the page did not pause: it is not running JavaScript — blocked inside the browser, or its process is gone)'];
+        }
+      } catch (e) {
+        out.error = (e && e.message) || String(e);
+      }
+      return out;
     },
 
     // A fresh page in the same browser for side jobs (e.g. rendering marble

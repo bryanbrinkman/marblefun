@@ -124,5 +124,61 @@ function harness({ launchOk = true, stallMs = 1000 } = {}) {
     assert.strictEqual(await wd.tick(), null, 'now healthy: left alone');
   });
 
+  await check('a stall is recorded with what the simulator was doing; the first launch of a process is not a stall', async () => {
+    const records = [];
+    const mk = (sim, launchOk = true) => {
+      let cur = sim;
+      const sched = { stopped: false, status: () => ({ phase: 'running', raceKey: 'semis:1', sinceProgressMs: 0, paused: false, complete: false }), setSimulator() {}, recover() {} };
+      return createWatchdog({
+        stallMs: 1000, launchBackoffMs: 5000, maxLaunchFailures: 5, closeTimeoutMs: 50, diagnoseTimeoutMs: 60,
+        now: () => 42, log: () => {}, exit: () => {},
+        getSimulator: () => cur, setSimulator: (s) => { cur = s; }, getScheduler: () => sched,
+        launch: async () => { if (!launchOk) throw new Error('browserType.launch: Timeout\nCall log'); return { isWedged: () => false, async close() {} }; },
+        onStall: (r) => records.push(r),
+      });
+    };
+    // wedged, and it can say where
+    await mk({ isWedged: () => true, async close() {}, async diagnose() { return { pending: { what: 'race 9', forMs: 180000 }, stack: ['stepPhysics @ marble_run.html:1:1'] }; } }).tick();
+    assert.deepStrictEqual(records[0], { at: 42, why: 'simulator call timed out', scheduler: { phase: 'running', raceKey: 'semis:1', sinceProgressMs: 0, paused: false, complete: false }, simulator: { pending: { what: 'race 9', forMs: 180000 }, stack: ['stepPhysics @ marble_run.html:1:1'] }, outcome: 'replaced' });
+    // a diagnosis that never answers, or throws, cannot hold the recovery up
+    await mk({ isWedged: () => true, async close() {}, diagnose: () => new Promise(() => {}) }).tick();
+    assert.match(records[1].simulator.error, /no answer within 60 ms/);
+    assert.strictEqual(records[1].outcome, 'replaced');
+    await mk({ isWedged: () => true, async close() {}, async diagnose() { throw new Error('boom'); } }).tick();
+    assert.strictEqual(records[2].simulator.error, 'boom');
+    // an older simulator without diagnose() is still recorded
+    await mk({ isWedged: () => true, async close() {} }).tick();
+    assert.strictEqual(records[3].simulator, null);
+    // a replacement that fails to launch says so
+    await mk({ isWedged: () => true, async close() {} }, false).tick();
+    assert.strictEqual(records[4].outcome, 'launch failed (1 in a row): browserType.launch: Timeout');
+    // the boot launch: nothing stalled, nothing recorded — unless it fails
+    await mk(null).tick();
+    assert.strictEqual(records.length, 5);
+    await mk(null, false).tick();
+    assert.strictEqual(records.length, 6);
+    assert.strictEqual(records[5].why, 'no simulator');
+  });
+
+  await check('the stall log keeps the last few records on disk and survives a restart', async () => {
+    const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+    const { createStallLog } = require('../src/stalls');
+    const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'marble-stalls-')), 'stalls.json');
+    const lines = [];
+    const a = createStallLog({ file, max: 3, context: () => ({ commit: 'abc123' }), log: (l) => lines.push(l) });
+    assert.strictEqual(a.count(), 0);
+    assert.strictEqual(a.brief(a.last()), null);
+    for (let i = 1; i <= 4; i++)
+      a.add({ at: Date.UTC(2026, 11, 17, 0, i), why: 'stall ' + i, scheduler: { phase: 'running', raceKey: 'heats:' + i }, simulator: { pending: { what: 'race ' + i, forMs: 9 }, responsive: false, stack: Array.from({ length: 12 }, (_, k) => 'f' + k), pageConsole: ['log: x'] }, outcome: 'replaced' });
+    assert.strictEqual(a.count(), 3, 'only the newest three are kept');
+    assert.strictEqual(lines.length, 4, 'each one is also logged');
+    const b = createStallLog({ file, max: 3 }); // a new process
+    assert.deepStrictEqual(b.list().map((e) => e.why), ['stall 2', 'stall 3', 'stall 4']);
+    assert.deepStrictEqual(b.brief(b.last()), { at: '2026-12-17T00:04:00.000Z', why: 'stall 4', outcome: 'replaced', commit: 'abc123', race: 'heats:4 (running)', pending: { what: 'race 4', forMs: 9 }, responsive: false, stack: ['f0', 'f1', 'f2', 'f3', 'f4', 'f5', 'f6', 'f7'], error: null });
+    fs.writeFileSync(file, '{not json');
+    assert.strictEqual(createStallLog({ file }).count(), 0, 'an unreadable file starts empty instead of throwing');
+    fs.rmSync(path.dirname(file), { recursive: true, force: true });
+  });
+
   console.log(`\n${passed} checks passed`);
 })().catch((e) => { console.error('  ❌', e.message); process.exit(1); });

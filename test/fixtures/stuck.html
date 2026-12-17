@@ -1,0 +1,14 @@
+<!doctype html>
+<!-- A stand-in for the game that can be told to hang, for test/stall.test.js. -->
+<script>
+function spin(n) { let x = 0; for (;;) { x += Math.sqrt(n++); } }
+function stepPhysics() { spin(1); }
+window.marbleAPI = {
+  newCourse() {},
+  courseInfo() { return { finishClear: true }; },
+  simulateRace(raceSeed) {
+    if (raceSeed === 666) stepPhysics(); // never returns
+    return { trackSeed: 1, raceSeed, complete: true, results: [{ name: 'RED', color: '#d9534f', timeSec: 30 }] };
+  },
+};
+</script>

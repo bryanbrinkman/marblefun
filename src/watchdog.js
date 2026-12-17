@@ -20,6 +20,7 @@ const DEFAULTS = {
   launchBackoffMs: 5 * 60 * 1000, // wait this long after a failed launch
   maxLaunchFailures: 2, // consecutive failures before exiting the process
   closeTimeoutMs: 15000,
+  diagnoseTimeoutMs: 10000, // how long to spend asking a stalled simulator what it was doing
 };
 
 function createWatchdog(opts) {
@@ -28,7 +29,7 @@ function createWatchdog(opts) {
   const now = cfg.now || Date.now;
   const log = cfg.log || ((...a) => console.error('[watchdog]', ...a));
   const exit = cfg.exit || ((code) => process.exit(code));
-  const state = { relaunches: 0, lastStallAt: null, lastError: null, busy: false, launchFailures: 0, nextLaunchAt: 0 };
+  const state = { relaunches: 0, lastStallAt: null, lastError: null, busy: false, launchFailures: 0, nextLaunchAt: 0, lastStall: null };
 
   // Why the pipeline needs a kick right now, or null.
   function diagnose() {
@@ -49,6 +50,35 @@ function createWatchdog(opts) {
     state.lastStallAt = now();
     const old = getSimulator();
     log(`${why} — ${old ? 'replacing the simulator and recovering the scheduler' : 'launching a simulator'}`);
+    // Before the evidence is destroyed: what was the pipeline doing? The
+    // record goes to the host (cfg.onStall), which keeps it — these stalls
+    // are rare and have never been reproduced, so each one has to count.
+    const record = { at: now(), why, scheduler: null, simulator: null, outcome: null };
+    try {
+      const sched = getScheduler();
+      if (sched && sched.status) record.scheduler = sched.status();
+    } catch {}
+    if (old && old.diagnose) {
+      try {
+        record.simulator = await Promise.race([
+          old.diagnose(),
+          new Promise((r) => setTimeout(() => r({ error: `no answer within ${cfg.diagnoseTimeoutMs} ms` }), cfg.diagnoseTimeoutMs)),
+        ]);
+      } catch (e) {
+        record.simulator = { error: (e && e.message) || String(e) };
+      }
+    }
+    const report = (outcome) => {
+      record.outcome = outcome;
+      state.lastStall = record;
+      // The very first launch of a process is not a stall — nothing to keep.
+      if (!old && outcome === 'started') return;
+      try {
+        if (cfg.onStall) cfg.onStall(record);
+      } catch (e) {
+        log('recording the stall failed:', (e && e.message) || e);
+      }
+    };
     setSimulator(null);
     if (old) {
       try {
@@ -64,6 +94,7 @@ function createWatchdog(opts) {
       state.launchFailures = 0;
       state.lastError = null;
       const sched = getScheduler();
+      report(old ? 'replaced' : 'started');
       if (sched && !sched.stopped) {
         sched.setSimulator(sim);
         sched.recover();
@@ -81,6 +112,7 @@ function createWatchdog(opts) {
       state.lastError = (e && e.message) || String(e);
       state.nextLaunchAt = now() + cfg.launchBackoffMs;
       log(`could not start a new simulator (${state.launchFailures} in a row): ${state.lastError.split('\n')[0]}`);
+      report(`launch failed (${state.launchFailures} in a row): ${state.lastError.split('\n')[0]}`);
       if (state.launchFailures >= cfg.maxLaunchFailures) {
         // The machine itself is the problem (out of memory, most likely): a
         // process that keeps trying only digs deeper. Exit and let the

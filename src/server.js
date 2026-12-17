@@ -18,8 +18,12 @@ const { RateLimiter, clientIp } = require('./ratelimit');
 const { createSkinRegistry } = require('./skins');
 const { createThumbnailer, browserRenderer } = require('./thumbs');
 const { normalizeReport, summarize: summarizePerf } = require('./perf');
+const { createAssets } = require('./assets');
+const { createStallLog } = require('./stalls');
 
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
+// Fingerprinted asset URLs + stamped pages (see src/assets.js).
+const assets = createAssets(PUBLIC_DIR);
 
 // Where the marbles' artwork lives (flat directories of images / GLB models,
 // one file per marble — see src/skins.js for how files map to marbles). These
@@ -102,6 +106,9 @@ function buildConfig() {
     // Test hook: make the boot-time simulator launch fail once, to exercise
     // the watchdog's recovery of a server that came up without a simulator.
     simBootFailOnce: process.env.SIM_BOOT_FAIL_ONCE === '1',
+    // Keep a debugger session on the simulator page so a stall can be asked
+    // where it is stuck (see simulator.diagnose). SIM_STALL_STACK=0 turns it off.
+    simStallStack: process.env.SIM_STALL_STACK !== '0',
   };
   return cfg;
 }
@@ -206,16 +213,40 @@ function serveStatic(req, res) {
       return;
     }
     const ext = path.extname(filePath).toLowerCase();
-    // Without explicit cache headers browsers cache heuristically — phones
-    // especially would keep serving week-old HTML/JS, so a deploy's new viewer
-    // could run against a stale cached game (or vice versa) and features would
-    // silently misbehave. no-cache = always revalidate; Last-Modified makes
-    // that revalidation a cheap 304 instead of a refetch. Heavy immutable-ish
-    // assets (models, images, fonts) may cache for an hour.
-    const code = ext === '.html' || ext === '.js' || ext === '.css' || ext === '.json';
+    // Pages: always revalidated, and sent with every local script, style and
+    // image they name fingerprinted (src/assets.js). The ETag covers what is
+    // actually sent, so a changed asset changes it too; an unchanged page is
+    // a cheap 304.
+    if (ext === '.html') {
+      let pg;
+      try {
+        pg = assets.page(filePath);
+      } catch {
+        res.writeHead(404, { 'Content-Type': 'text/plain' }).end('Not found');
+        return;
+      }
+      const headers = { 'Content-Type': MIME[ext], 'Cache-Control': 'no-cache', ETag: pg.etag };
+      if (req.headers['if-none-match'] === pg.etag) {
+        res.writeHead(304, headers).end();
+        return;
+      }
+      res.writeHead(200, headers).end(pg.body);
+      return;
+    }
+    // A request carrying the file's current fingerprint can be kept for good:
+    // if the file ever changes, the pages name a different URL.
+    let pinned = false;
+    try {
+      pinned = assets.isCurrent(filePath, new URL(req.url, 'http://localhost').searchParams.get('v'));
+    } catch {}
+    // Otherwise: scripts, styles and data are revalidated on every use (a
+    // phone must never run a week-old viewer against today's game), with
+    // Last-Modified making that a cheap 304; heavy immutable-ish assets
+    // (models, images, fonts) may cache for an hour.
+    const code = ext === '.js' || ext === '.css' || ext === '.json';
     const headers = {
       'Content-Type': MIME[ext] || 'application/octet-stream',
-      'Cache-Control': code ? 'no-cache' : 'public, max-age=3600',
+      'Cache-Control': pinned ? 'public, max-age=31536000, immutable' : code ? 'no-cache' : 'public, max-age=3600',
       'Last-Modified': stat.mtime.toUTCString(),
     };
     const ims = req.headers['if-modified-since'];
@@ -267,6 +298,17 @@ async function main() {
   let simFailed = false;
   let startTournament = null; // assigned once setup succeeds
   let perfPrunedDay = null; // last day old performance counts were pruned
+  // What the simulator was doing each time the watchdog had to replace it
+  // (src/stalls.js) — kept beside the database so it survives restarts.
+  const stallLog = createStallLog({
+    file: path.join(path.dirname(cfg.dbPath), 'stalls.json'),
+    context: () => ({
+      commit: process.env.GIT_SHA || null,
+      uptimeS: Math.round(process.uptime()),
+      memory: { rssMb: Math.round(process.memoryUsage().rss / 1048576), freeMb: Math.round(os.freemem() / 1048576) },
+    }),
+    log: (line) => console.error('[watchdog] stall record:', line),
+  });
 
   // ---- admin API ---------------------------------------------------------
   // All /api/admin/* routes require the ADMIN_TOKEN via the x-admin-token
@@ -333,6 +375,9 @@ async function main() {
       res.end(csv);
       return;
     }
+
+    // Every stall on record, in full (page console included).
+    if (route === 'stalls') return sendJSON(res, 200, { ok: true, stalls: stallLog.list() });
 
     // Mutations (POST).
     if (req.method !== 'POST') return sendJSON(res, 405, { ok: false, error: 'use POST' });
@@ -412,7 +457,8 @@ async function main() {
   }
   function renderPage(file) {
     try {
-      const html = fs.readFileSync(path.join(PUBLIC_DIR, file), 'utf8');
+      // The template with its assets fingerprinted; the renderers fill it in.
+      const html = assets.page(path.join(PUBLIC_DIR, file)).body.toString('utf8');
       if (file === 'gallery.html') {
         return ssr.renderGallery(html, { careers: db ? db.marbleCareers() : [], manifest: readManifest(), hof: db ? db.hallOfFame() : null });
       }
@@ -491,7 +537,10 @@ async function main() {
         tournamentId: scheduler ? scheduler.tournamentId : null,
         scheduler: st,
         simulator: { ready: !!simulator, wedged: !!(simulator && simulator.isWedged && simulator.isWedged()) },
-        watchdog: watchdog ? { ...watchdog.state, stallAfterMs: cfg.stallWatchdogMs } : null,
+        watchdog: watchdog ? { ...watchdog.state, lastStall: undefined, stallAfterMs: cfg.stallWatchdogMs } : null,
+        // Times the simulator had to be replaced, across restarts, and what
+        // the last one was doing (full records: /api/admin/stalls).
+        stalls: { onRecord: stallLog.count(), last: stallLog.brief(stallLog.last()) },
         // Memory is what takes this machine down: the process's resident set
         // and what the VM has left (free + swap-free), in MB.
         memory: { rssMb: Math.round(process.memoryUsage().rss / 1048576), freeMb: Math.round(os.freemem() / 1048576), totalMb: Math.round(os.totalmem() / 1048576) },
@@ -761,7 +810,7 @@ async function main() {
         bootFailed = true;
         return Promise.reject(new Error('simulated boot failure (SIM_BOOT_FAIL_ONCE)'));
       }
-      return createSimulator({ url: `${localUrl}/marble_run.html`, trackSeed: 1, headless: cfg.headless, readyTimeoutMs: 120000 });
+      return createSimulator({ url: `${localUrl}/marble_run.html`, trackSeed: 1, headless: cfg.headless, readyTimeoutMs: 120000, stallStack: cfg.simStallStack });
     };
 
     // Thumbnails ride on the simulator's browser. Render whatever the skin
@@ -797,6 +846,7 @@ async function main() {
       getScheduler: () => scheduler,
       launch: launchSimulator,
       onReady: () => { console.log('[server] simulator ready (course built)'); simFailed = false; bootTournament(); },
+      onStall: (record) => stallLog.add(record),
       log: (...a) => console.error('[watchdog]', ...a),
     });
     const watchdogTimer = setInterval(() => { watchdog.tick().catch((e) => console.error('[watchdog] tick failed:', e && e.message)); }, cfg.watchdogTickMs);
