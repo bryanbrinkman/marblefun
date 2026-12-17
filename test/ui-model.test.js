@@ -159,6 +159,156 @@ check('surprise me draws from the visible set, never the current pick', () => {
   assert.deepStrictEqual(M.surprisePool([], 1), []);
 });
 
+check('picker search: # is optional, numbers match padded or not, names ignore case', () => {
+  const big = [...field, { id: 7, name: 'Lucky Seven', status: 'alive' }, { id: 70, name: 'Big Wave', status: 'alive' }, { id: 100, name: 'Centurion', status: 'alive' }];
+  for (const q of ['7', '07', '007', '#7', '#07', '# 7', ' #07 ']) {
+    assert.deepStrictEqual(M.filterMarbles(big, { query: q }).map((m) => m.id), [7], `"${q}" is marble 7 — not 70, not 73`);
+  }
+  assert.deepStrictEqual(M.filterMarbles(big, { query: '#100' }).map((m) => m.id), [100]);
+  assert.deepStrictEqual(M.filterMarbles(big, { query: '100' }).map((m) => m.id), [100]);
+  assert.deepStrictEqual(M.filterMarbles(big, { query: '#lucky' }).map((m) => m.id), [7], 'a # before a name is ignored too');
+  assert.deepStrictEqual(M.filterMarbles(big, { query: 'WAVE' }).map((m) => m.id), [70]);
+  assert.strictEqual(M.filterMarbles(big, { query: '#' }).length, big.length, 'a bare # is not a search yet');
+  assert.strictEqual(M.normalizeQuery('  #07 '), '07');
+});
+
+// ---- featured lineups ----------------------------------------------------------
+const roster = (...ids) => ids.map((id, i) => ({ slot: i, marbleId: id }));
+const heat = (i, ids, result) => ({ key: `heats:${i}`, roster: roster(...ids), result: result || null });
+const draw = [
+  heat(0, [1, 2, 3, 4, 5], [{ marbleId: 1 }]),
+  heat(1, [6, 7, 8, 9, 10]),
+  heat(2, [11, 12, 13, 14, 15]),
+];
+check('lineups: racing is the live race, up next the race after it — from the draw only', () => {
+  const live = M.pickerLineups({ races: draw, currentKey: 'heats:1', live: true });
+  assert.strictEqual(live.racing.key, 'heats:1');
+  assert.strictEqual(live.next.key, 'heats:2');
+  // Countdown: announced but the gate hasn't opened — nothing is racing, and
+  // the five about to race are "up next".
+  const cd = M.pickerLineups({ races: draw, currentKey: 'heats:1', live: false });
+  assert.strictEqual(cd.racing, null);
+  assert.strictEqual(cd.next.key, 'heats:1');
+  // Between races (nothing announced yet): the next drawn race.
+  const gap = M.pickerLineups({ races: draw, currentKey: 'heats:0', live: false });
+  assert.strictEqual(gap.racing, null);
+  assert.strictEqual(gap.next.key, 'heats:1');
+});
+check('lineups: no future lineup is invented', () => {
+  // The last drawn race is running and the next round isn't drawn: no "up next".
+  const last = M.pickerLineups({ races: draw, currentKey: 'heats:2', live: true });
+  assert.strictEqual(last.racing.key, 'heats:2');
+  assert.strictEqual(last.next, null);
+  // A race listed without its lineup is not a lineup.
+  const undrawn = M.pickerLineups({ races: [...draw, { key: 'semis:0', roster: null, result: null }], currentKey: 'heats:2', live: true });
+  assert.strictEqual(undrawn.next, null);
+  // Champion crowned, no data, nothing known.
+  assert.deepStrictEqual(M.pickerLineups({ races: draw, currentKey: null, live: false, champion: { id: 1 } }), { racing: null, next: null });
+  assert.deepStrictEqual(M.pickerLineups({ races: [], currentKey: null, live: false }), { racing: null, next: null });
+  assert.deepStrictEqual(M.pickerLineups(), { racing: null, next: null });
+});
+check('lineups feed the filter: five marbles, in lineup order, searchable', () => {
+  const all = Array.from({ length: 15 }, (_, i) => ({ id: i + 1, name: 'M' + (i + 1), status: 'alive' }));
+  const ids = [9, 6, 10, 7, 8];
+  assert.deepStrictEqual(M.filterMarbles(all, { filter: 'racing', ids }).map((m) => m.id), ids);
+  assert.deepStrictEqual(M.filterMarbles(all, { filter: 'next', ids, query: '#07' }).map((m) => m.id), [7]);
+  assert.deepStrictEqual(M.filterMarbles(all, { filter: 'racing', ids, query: '1' }).map((m) => m.id), [10], 'a marble outside the lineup never appears in it (10 matches by name only)');
+  assert.deepStrictEqual(M.filterMarbles(all, { filter: 'racing', ids: null }), []);
+  // Surprise me on Racing Now can only ever land on one of the five.
+  const pool = M.surprisePool(M.filterMarbles(all, { filter: 'racing', ids }), 6);
+  assert.deepStrictEqual(pool.map((m) => m.id).sort((a, b) => a - b), [7, 8, 9, 10]);
+});
+check('default tab: racing during a race, up next in the countdown, the field otherwise', () => {
+  const r = { key: 'heats:1' };
+  const n = { key: 'heats:2' };
+  assert.strictEqual(M.defaultPickerTab({ racing: r, next: n, standings: field }), 'racing');
+  assert.strictEqual(M.defaultPickerTab({ racing: null, next: n, standings: field }), 'next');
+  assert.strictEqual(M.defaultPickerTab({ racing: null, next: null, standings: field }), 'alive');
+  assert.strictEqual(M.defaultPickerTab({ racing: null, next: null, standings: [] }), 'all');
+  assert.strictEqual(M.defaultPickerTab({ racing: r, next: n, standings: field, champion: { id: 73 } }), 'all');
+  assert.deepStrictEqual(M.PICKER_TABS.map((t) => t.label), ['Racing Now', 'Up Next', 'Still Competing', 'All Marbles']);
+});
+check('open picker follows the lineups only when the visitor has not steered it', () => {
+  const r = { key: 'heats:1' };
+  const n = { key: 'heats:2' };
+  // Opened on "Up Next" by default; the gate opens → the same five are now "Racing Now".
+  assert.strictEqual(M.followPickerTab({ tab: 'next', racing: r, next: n }), 'racing');
+  // The race ends → back to the five that are up next.
+  assert.strictEqual(M.followPickerTab({ tab: 'racing', racing: null, next: n }), 'next');
+  // Nothing featured (champion, draw pending): stay put and explain.
+  assert.strictEqual(M.followPickerTab({ tab: 'racing', racing: null, next: null }), 'racing');
+  // A tab chosen by hand, a search in progress, or a field tab never moves.
+  assert.strictEqual(M.followPickerTab({ tab: 'next', userChosen: true, racing: r, next: n }), 'next');
+  assert.strictEqual(M.followPickerTab({ tab: 'next', query: 'roy', racing: r, next: n }), 'next');
+  assert.strictEqual(M.followPickerTab({ tab: 'alive', racing: r, next: n }), 'alive');
+  assert.strictEqual(M.followPickerTab({ tab: 'all', racing: r, next: n }), 'all');
+});
+
+check('racer card stats: nothing is shown as zero before the record loads', () => {
+  assert.deepStrictEqual(M.careerStats(null), { wins: null, titles: null, races: null, winPct: null });
+  assert.deepStrictEqual(M.careerStats({ id: 1, races: 1078, wins: 211, podiums: 643, titles: 7 }), { wins: 211, titles: 7, races: 1078, winPct: 20 });
+  assert.deepStrictEqual(M.careerStats({ id: 2, races: 0, wins: 0, titles: 0 }), { wins: 0, titles: 0, races: 0, winPct: null });
+  assert.strictEqual(M.careerStats({ races: 3, wins: 1 }).winPct, 33);
+});
+
+// ---- wait estimates ------------------------------------------------------------
+check('race pace: the median gap between real starts, or nothing when they disagree', () => {
+  const t0 = 1_700_000_000_000;
+  const steady = [0, 120, 245, 362, 480].map((s) => t0 + s * 1000);
+  assert.strictEqual(M.raceCadenceMs(steady), 119000); // gaps 120,125,117,118 → median 119 s
+  assert.strictEqual(M.raceCadenceMs(steady.slice(0, 3)), null, 'two gaps are not a pace');
+  assert.strictEqual(M.raceCadenceMs([]), null);
+  assert.strictEqual(M.raceCadenceMs([t0, null, t0 + 1000, undefined]), null);
+  // One pause among steady gaps is tolerated; an erratic run is not a pace.
+  const paused = [0, 120, 240, 2000, 2120, 2240].map((s) => t0 + s * 1000);
+  assert.strictEqual(M.raceCadenceMs(paused), 120000);
+  const erratic = [0, 60, 400, 430, 900].map((s) => t0 + s * 1000);
+  assert.strictEqual(M.raceCadenceMs(erratic), null);
+});
+check('wait estimate: exact for the announced race, paced for later ones, silent otherwise', () => {
+  const now = 1_700_000_000_000;
+  assert.strictEqual(M.estimateWaitMs({ now, anchorAt: now + 21000, racesAhead: 0, cadenceMs: null }), 21000);
+  assert.strictEqual(M.estimateWaitMs({ now, anchorAt: now - 5000, racesAhead: 0, cadenceMs: 120000 }), null, 'already started');
+  assert.strictEqual(M.estimateWaitMs({ now, anchorAt: now - 30000, racesAhead: 3, cadenceMs: 120000 }), 330000);
+  assert.strictEqual(M.estimateWaitMs({ now, anchorAt: now - 30000, racesAhead: 3, cadenceMs: null }), null, 'no pace, no promise');
+  assert.strictEqual(M.estimateWaitMs({ now, anchorAt: now - 115000, racesAhead: 1, cadenceMs: 120000 }), null, 'overdue by its own pace');
+  assert.strictEqual(M.estimateWaitMs({ now, anchorAt: null, racesAhead: 2, cadenceMs: 120000 }), null);
+  assert.strictEqual(M.estimateWaitMs({ now, anchorAt: now, racesAhead: -1, cadenceMs: 120000 }), null);
+  assert.strictEqual(M.waitPhrase(20000), 'under a minute');
+  assert.strictEqual(M.waitPhrase(70000), 'about a minute');
+  assert.strictEqual(M.waitPhrase(330000), 'about 6 min');
+  assert.strictEqual(M.waitPhrase(65 * 60000), 'about 1 h 5 min');
+  assert.strictEqual(M.waitPhrase(null), '');
+});
+
+// ---- what a pick does ----------------------------------------------------------
+check('picking a marble that is racing follows it now; a future racer gets its race and an offer', () => {
+  const racing = M.pickOutcome({ standing: 'alive', racingNow: true, placement: 2 });
+  assert.deepStrictEqual(racing, { kind: 'racing', line: 'Racing now · 2nd', followNow: true, offerFollow: false });
+  assert.strictEqual(M.pickOutcome({ standing: 'alive', racingNow: true }).line, 'Racing now');
+  const home = M.pickOutcome({ standing: 'alive', racingNow: true, placement: 1, finished: true });
+  assert.strictEqual(home.line, 'Finished 1st');
+  assert.strictEqual(home.followNow, false, 'nothing left to follow once it is home');
+
+  const race = { short: 'Qualifier 15', ordinal: 15, total: 25 };
+  const later = M.pickOutcome({ standing: 'alive', race, waitMs: 9 * 60000 });
+  assert.deepStrictEqual(later, { kind: 'future', line: 'Race 15 of 25 · Qualifier 15 · about 9 min away', followNow: false, offerFollow: true });
+  assert.strictEqual(M.pickOutcome({ standing: 'alive', race }).line, 'Race 15 of 25 · Qualifier 15', 'no reliable timing → no estimate');
+  assert.strictEqual(M.pickOutcome({ standing: 'alive', race, startsInMs: 21000, waitMs: 500000 }).line, 'Race 15 of 25 · Qualifier 15 · starts in 0:21');
+  assert.strictEqual(M.pickOutcome({ standing: 'alive', race, startsInMs: 3000 }).line, 'Race 15 of 25 · Qualifier 15 · starting now');
+  assert.strictEqual(M.pickOutcome({ standing: 'alive', race: { short: 'The Final', ordinal: 25, total: 25 } }).line, 'Race 25 of 25 · The Final');
+});
+check('picking a marble with no drawn race never invents one', () => {
+  const semi = M.pickOutcome({ standing: 'alive', fallbackLine: 'Won Qualifier 3 · semifinal draw after all qualifiers' });
+  assert.deepStrictEqual(semi, { kind: 'waiting', line: 'Won Qualifier 3 · semifinal draw after all qualifiers', followNow: false, offerFollow: true });
+  const out = M.pickOutcome({ standing: 'eliminated', racingNow: false, race: null, fallbackLine: '4th in Qualifier 3 · back next tournament' });
+  assert.deepStrictEqual(out, { kind: 'out', line: '4th in Qualifier 3 · back next tournament', followNow: false, offerFollow: false });
+  assert.strictEqual(M.pickOutcome({ standing: 'champion' }).kind, 'champion');
+  const none = M.pickOutcome({ standing: null });
+  assert.strictEqual(none.kind, 'unknown');
+  assert.strictEqual(none.offerFollow, false);
+});
+
 // ---- renderer state machine ---------------------------------------------------
 check('renderer: loading → ready / failed, retry → loading, late ready recovers', () => {
   assert.strictEqual(M.rendererNext('loading', 'api_ready'), 'ready');

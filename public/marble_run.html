@@ -5610,11 +5610,15 @@ function updateFollowMarker() {
   if (STATE.topCam) mk.position.set(m.pos.x, m.pos.y + CONFIG.marbleRadius, m.pos.z - (CONFIG.marbleRadius + 0.75 + bob));
   else mk.position.set(m.pos.x, m.pos.y + CONFIG.marbleRadius + 0.75 + bob, m.pos.z);
 }
-// The marble a follow-style camera should track: the followed lane while it's
-// still racing, otherwise the progress leader (the pre-follow behavior).
+// The marble a follow-style camera should track: the camera's own target lane
+// when the viewer set one (a racer tapped on the standings board — the
+// chevron stays on the picked marble), else the followed lane, each only
+// while it's still racing; otherwise the progress leader. Cosmetic only.
+let _camLane = null;
 function _camSubject() {
-  if (_followLane) {
-    const f = marbles.find((m) => m.name === _followLane && !m.finished);
+  for (const lane of [_camLane, _followLane]) {
+    if (!lane) continue;
+    const f = marbles.find((m) => m.name === lane && !m.finished);
     if (f) return f;
   }
   let leader = null;
@@ -8474,6 +8478,11 @@ window.marbleAPI = {
   setFollowLane(lane) {
     _followLane = lane || null;
     if (!_followLane && _followMarker) _followMarker.visible = false;
+  },
+  // Aim the follow-style cameras at a different lane than the marked one
+  // (null: back to the followed lane / the leader). Cosmetic only.
+  setCameraLane(lane) {
+    _camLane = lane || null;
   },
   // Which camera the spectator currently has — lets the host viewer's unified
   // control bar mark the active mode ('overview'|'action'|'chase'|'top'|'split').

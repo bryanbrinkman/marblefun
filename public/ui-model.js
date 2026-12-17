@@ -158,24 +158,183 @@
   }
 
   // ---- picker ----------------------------------------------------------------
-  // "Still competing" is the default while a tournament is running and the
-  // field is known; otherwise (no data yet, tournament complete) "All 100".
+  // Four tabs, in display order. The first two are the "featured" lineups —
+  // five marbles each, taken from the real draw and never guessed.
+  const PICKER_TABS = [
+    { key: 'racing', label: 'Racing Now', featured: true },
+    { key: 'next', label: 'Up Next', featured: true },
+    { key: 'alive', label: 'Still Competing', featured: false },
+    { key: 'all', label: 'All Marbles', featured: false },
+  ];
+
+  // The two featured lineups, from the draw the server has published:
+  //   racing – the race on stage whose gate has opened and has no result yet
+  //   next   – the first race after it with no result AND a known lineup
+  // `races` is the whole 25-race order as far as it has been drawn; a round
+  // that isn't drawn yet simply isn't in it, so `next` is null rather than a
+  // guess (the last qualifier has no "up next" until the semifinal draw).
+  function pickerLineups({ races, currentKey = null, live = false, champion = null } = {}) {
+    if (champion) return { racing: null, next: null };
+    const list = races || [];
+    const known = (r) => !!(r && Array.isArray(r.roster) && r.roster.length);
+    const ci = list.findIndex((r) => r.key === currentKey);
+    const cur = ci >= 0 ? list[ci] : null;
+    const racing = live && cur && !cur.result && known(cur) ? cur : null;
+    const from = racing ? ci + 1 : 0;
+    const next = list.slice(from).find((r) => !r.result && known(r)) || null;
+    return { racing, next };
+  }
+
+  // Which tab a freshly opened picker shows: the race in progress, else the
+  // five about to race (the pre-race countdown), else the field.
+  function defaultPickerTab({ racing = null, next = null, standings, champion } = {}) {
+    if (!champion && racing) return 'racing';
+    if (!champion && next) return 'next';
+    return defaultPickerFilter({ standings, champion });
+  }
+
+  // While the picker is open on a featured tab the visitor didn't choose by
+  // hand, it follows the lineups ("Up Next" becomes "Racing Now" when the gate
+  // opens — the same five stay on screen). A tab picked by hand, a search in
+  // progress, or a field tab is never moved.
+  function followPickerTab({ tab, userChosen = false, query = '', racing = null, next = null } = {}) {
+    if (userChosen || String(query || '').trim()) return tab;
+    if (tab !== 'racing' && tab !== 'next') return tab;
+    if (racing) return 'racing';
+    if (next) return 'next';
+    return tab;
+  }
+
+  // "Still competing" is the default field view while a tournament is running
+  // and the field is known; otherwise (no data yet, tournament complete) "All".
   function defaultPickerFilter({ standings, champion }) {
     if (champion || !standings || !standings.length) return 'all';
     return standings.some((m) => m.status === 'alive') ? 'alive' : 'all';
   }
 
+  // What the visitor typed, reduced to what is matched: the "#" is optional
+  // ("#07", "# 7", "07" and "7" all mean marble 7), case never matters.
+  function normalizeQuery(query) {
+    return String(query == null ? '' : query).trim().toLowerCase().replace(/^#\s*/, '').trim();
+  }
+
   // Filter + search. `filter` is 'alive' (still competing, including a
-  // crowned champion) or 'all'. Matches number (with or without the leading
-  // zero) or a case-insensitive substring of the name.
-  function filterMarbles(marbles, { filter = 'all', query = '' } = {}) {
-    const q = String(query || '').trim().toLowerCase();
-    return (marbles || []).filter((m) => {
+  // crowned champion), 'all', or 'racing' / 'next' with `ids` — the lineup's
+  // marble ids, whose order the result keeps. A query of digits is a marble
+  // number, padded or not (7, 07, 007); anything else is a case-insensitive
+  // substring of the name.
+  function filterMarbles(marbles, { filter = 'all', query = '', ids = null } = {}) {
+    const q = normalizeQuery(query);
+    const num = /^\d+$/.test(q) ? Number(q) : null;
+    let list = marbles || [];
+    if (filter === 'racing' || filter === 'next') {
+      const byId = new Map(list.map((m) => [m.id, m]));
+      list = (ids || []).map((id) => byId.get(id)).filter(Boolean);
+    }
+    return list.filter((m) => {
       if (filter === 'alive' && m.status !== 'alive' && m.status !== 'champion') return false;
       if (!q) return true;
-      const id = String(m.id);
-      return id === q || id.padStart(2, '0') === q || (m.name || '').toLowerCase().includes(q);
+      if (num != null && Number(m.id) === num) return true;
+      return (m.name || '').toLowerCase().includes(q);
     });
+  }
+
+  // Lifetime record for a racer card, from /api/careers. Everything is null
+  // until the record has loaded — an unloaded record never reads as zero —
+  // and the win percentage is null for a marble with no races on record.
+  function careerStats(career) {
+    if (!career) return { wins: null, titles: null, races: null, winPct: null };
+    const races = Number(career.races) || 0;
+    const wins = Number(career.wins) || 0;
+    return { wins, titles: Number(career.titles) || 0, races, winPct: races > 0 ? Math.round((wins / races) * 100) : null };
+  }
+
+  // ---- when does a future race start? ------------------------------------------
+  // The server publishes each race's start time once it is announced, so the
+  // pace of THIS tournament is measurable: the gaps between consecutive
+  // starts. Returns the median of the most recent gaps, or null when there
+  // aren't enough of them or they disagree too much to promise anything
+  // (a pause or a restart shows up as a gap far from the rest).
+  function raceCadenceMs(starts, { min = 3, max = 6, tolerance = 0.4 } = {}) {
+    const gaps = [];
+    const s = starts || [];
+    for (let i = 1; i < s.length; i++) {
+      const a = s[i - 1];
+      const b = s[i];
+      if (typeof a === 'number' && typeof b === 'number' && Number.isFinite(a) && Number.isFinite(b) && b > a) gaps.push(b - a);
+    }
+    const recent = gaps.slice(-max);
+    if (recent.length < min) return null;
+    const sorted = recent.slice().sort((x, y) => x - y);
+    const mid = sorted.length >> 1;
+    const median = sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+    const close = recent.filter((g) => Math.abs(g - median) <= median * tolerance).length;
+    if (close / recent.length < 0.75) return null;
+    return median;
+  }
+
+  // Milliseconds until a race `racesAhead` places after the anchor race
+  // starts, or null when nothing reliable can be said. The anchor is the
+  // race whose start time is known (the one announced / running, else the
+  // last one run); `racesAhead` 0 with a future anchor is exact.
+  function estimateWaitMs({ now, anchorAt, racesAhead, cadenceMs } = {}) {
+    if (typeof now !== 'number' || typeof anchorAt !== 'number' || !Number.isFinite(now) || !Number.isFinite(anchorAt)) return null;
+    if (!Number.isInteger(racesAhead) || racesAhead < 0) return null;
+    if (racesAhead === 0) return anchorAt > now ? anchorAt - now : null;
+    if (typeof cadenceMs !== 'number' || !Number.isFinite(cadenceMs) || cadenceMs <= 0) return null;
+    const wait = anchorAt + racesAhead * cadenceMs - now;
+    // A start "due" within half a minute by this arithmetic is already late
+    // against the pace it was computed from — say nothing rather than "now".
+    return wait >= 30000 ? wait : null;
+  }
+
+  // "about 9 min" — an estimate is rounded, never a ticking clock.
+  function waitPhrase(ms) {
+    if (typeof ms !== 'number' || !Number.isFinite(ms) || ms <= 0) return '';
+    const min = Math.round(ms / 60000);
+    if (min < 1) return 'under a minute';
+    if (min === 1) return 'about a minute';
+    if (min < 60) return `about ${min} min`;
+    const h = Math.floor(min / 60);
+    const m = min % 60;
+    return m ? `about ${h} h ${m} min` : `about ${h} h`;
+  }
+
+  // What happens when a visitor picks a marble, and what the confirmation
+  // says. One of:
+  //   racing    – it is in the race on stage: follow it now
+  //   future    – its next race is drawn: say which race, and when if known
+  //   waiting   – still in, but its next race isn't drawn yet
+  //   out       – eliminated this tournament
+  //   champion  – it won
+  //   unknown   – no tournament data to say anything from
+  // Input: standing ('alive'|'eliminated'|'champion'|null), racingNow,
+  // placement/finished (live), race { short, ordinal, total } (its next drawn
+  // race), startsInMs (exact, when that race is announced), waitMs (estimate),
+  // fallbackLine (the your-marble status line, used where it already says it).
+  function pickOutcome(c = {}) {
+    const ord = ordinal;
+    if (c.standing === 'champion') return { kind: 'champion', line: 'Tournament champion', followNow: false, offerFollow: false };
+    if (c.standing === 'eliminated') return { kind: 'out', line: c.fallbackLine || 'Out this tournament · back next tournament', followNow: false, offerFollow: false };
+    if (c.racingNow) {
+      const line = c.finished && c.placement ? `Finished ${ord(c.placement)}` : c.placement ? `Racing now · ${ord(c.placement)}` : 'Racing now';
+      return { kind: 'racing', line, followNow: !c.finished, offerFollow: false };
+    }
+    if (c.race) {
+      const bits = [];
+      if (c.race.ordinal) bits.push(`Race ${c.race.ordinal} of ${c.race.total || 25}`);
+      if (c.race.short) bits.push(c.race.short);
+      if (typeof c.startsInMs === 'number' && c.startsInMs > 0) bits.push(c.startsInMs <= 5000 ? 'starting now' : `starts in ${clock(c.startsInMs)}`);
+      else if (waitPhrase(c.waitMs)) bits.push(`${waitPhrase(c.waitMs)} away`);
+      return { kind: 'future', line: bits.join(' · '), followNow: false, offerFollow: true };
+    }
+    if (c.standing === 'alive') return { kind: 'waiting', line: c.fallbackLine || 'Still in · its next race isn’t drawn yet', followNow: false, offerFollow: true };
+    return { kind: 'unknown', line: c.fallbackLine || 'Your marble across every tournament', followNow: false, offerFollow: false };
+  }
+  // M:SS for an exact start that is under an hour away.
+  function clock(ms) {
+    const s = Math.max(0, Math.ceil(ms / 1000));
+    return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
   }
 
   // "Surprise me" draws from what the visitor is looking at, never their
@@ -232,8 +391,18 @@
     yourMarbleStatus,
     raceHeader,
     ordinal,
+    PICKER_TABS,
+    pickerLineups,
+    defaultPickerTab,
+    followPickerTab,
     defaultPickerFilter,
+    normalizeQuery,
     filterMarbles,
+    careerStats,
+    raceCadenceMs,
+    estimateWaitMs,
+    waitPhrase,
+    pickOutcome,
     surprisePool,
     rendererNext,
     replayRequest,

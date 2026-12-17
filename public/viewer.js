@@ -147,7 +147,19 @@ async function startReplay(race) {
   try {
     if (a.setDisplayNames)
       a.setDisplayNames(Object.fromEntries(race.roster.map((s) => [s.lane, s.marbleName])));
-    if (!tvMode && _camChoiceRace !== race.key) setCameraChoice('auto', { quiet: true });
+    // A camera target picked on the standings board was for the last race.
+    const hadTarget = camTargetId != null;
+    camTargetId = null;
+    const mineRacing = followId != null && race.roster.some((s) => s.marbleId === followId);
+    const keptManual = _camChoiceRace === race.key; // a camera chosen for this very race (its countdown, or before a reload)
+    if (camChoice === 'follow' && keptManual && !hadTarget) {
+      // Follow was chosen for this race: assert it again now the marbles are
+      // on the course (building the course puts the game back on its overview).
+      setCameraChoice('follow', { quiet: true });
+    } else if (autoFollow === true && mineRacing && rendererState !== 'failed' && !keptManual) {
+      // The standing preference: your marble races → the camera goes with it.
+      setCameraChoice('follow', { quiet: true });
+    } else if ((!tvMode && !keptManual) || hadTarget) setCameraChoice('auto', { quiet: true });
     else if (tvMode && _director) _director.reset();
   } catch {}
 
@@ -169,6 +181,8 @@ async function startReplay(race) {
   renderTopBar();
   renderMyMarble();
   renderDrawer();
+  renderPicker();
+  renderPickCard();
 }
 
 // TV-static channel change: a short burst of full-screen noise with a "LIVE"
@@ -470,7 +484,8 @@ requestAnimationFrame(trackTick);
 // The board opens in full when a race starts, then folds to a one-line strip
 // of lane dots after a few seconds so it stops covering the stage; a tap
 // unfolds it (and it folds again by itself). Each row is a button: tapping a
-// racer makes it your marble and points the camera at it.
+// racer points the camera at it for the rest of the race. That is a camera
+// target, not a pick — your marble stays yours.
 let _boardAt = 0;
 let _boardKey = null;
 let _boardOpenedAt = 0;
@@ -527,11 +542,13 @@ function renderRaceBoard(race, prog) {
     const b = byLane[p.lane];
     if (!s) return;
     const mine = s.marbleId === followId;
+    const cam = followCamOn && !tvMode && camSubjectId() === s.marbleId;
     b.classList.toggle('mine', mine);
+    b.classList.toggle('cam', cam);
     b.classList.toggle('done', !!p.finished);
     b.classList.toggle('lead', i === 0);
-    b.setAttribute('aria-pressed', mine ? 'true' : 'false');
-    const label = `${ordinal(i + 1)}: #${numOf(s.marbleId)} ${s.marbleName}${mine ? ', your pick' : ''} — follow with the camera`;
+    b.setAttribute('aria-pressed', cam ? 'true' : 'false');
+    const label = `${ordinal(i + 1)}: #${numOf(s.marbleId)} ${s.marbleName}${mine ? ', your pick' : ''}${cam ? ' — the camera is following' : ' — follow with the camera'}`;
     if (b.getAttribute('aria-label') !== label) b.setAttribute('aria-label', label);
     const pos = b.firstChild;
     if (pos.textContent !== String(i + 1)) pos.textContent = i + 1;
@@ -563,9 +580,9 @@ if (el('raceBoard'))
     if (!row) return;
     const id = Number(row.dataset.id);
     if (!Number.isFinite(id)) return;
-    if (id !== followId) setFollow(id, { quiet: true });
-    followCamSet(true, { quiet: true });
-    showToast(`Camera on #${numOf(id)} ${marbleNameOf(id)}`, marbleColor(id), id, 2200);
+    setCamTarget(id);
+    const still = followId != null && id !== followId ? ` · your marble is still #${numOf(followId)}` : '';
+    showToast(`Camera on #${numOf(id)} ${marbleNameOf(id)}${still}`, marbleColor(id), id, 2600);
     _boardOpenedAt = Date.now();
     _boardHoldMs = BOARD_TAP_MS;
   });
@@ -576,8 +593,11 @@ if (el('raceBoard'))
 // loaded — an unloaded record never reads as "no races".
 let _careers = null; // Map(id -> {races, wins, podiums, titles})
 let _careersState = 'idle'; // idle | loading | ok | error
+let _careersAt = 0;
 async function loadCareers() {
-  _careersState = 'loading';
+  // A refresh keeps showing the record it already has while the new one loads.
+  if (!_careers) _careersState = 'loading';
+  _careersAt = Date.now();
   try {
     const r = await fetch('/api/careers', { cache: 'no-store' });
     if (!r.ok) throw new Error('HTTP ' + r.status);
@@ -585,11 +605,12 @@ async function loadCareers() {
     if (d && Array.isArray(d.careers)) {
       _careers = new Map(d.careers.map((c) => [c.id, c]));
       _careersState = 'ok';
-    } else _careersState = 'error';
+    } else if (!_careers) _careersState = 'error';
   } catch {
-    _careersState = 'error';
+    if (!_careers) _careersState = 'error';
   }
   renderMyMarble();
+  renderPicker();
 }
 function careerLine(id) {
   if (_careersState !== 'ok' || !_careers || id == null) return '';
@@ -675,46 +696,247 @@ function saveFollow() {
 function followedStanding() {
   return followId == null ? null : model.standings.find((m) => m.id === followId) || null;
 }
-// Tell the game which lane (if any) to chase & mark for the given race.
+// ---- camera targeting, kept apart from the favorite ---------------------------
+// Three separate things:
+//   followId      your marble — persisted, marked on the board and the track
+//   camTargetId   the racer the follow camera rides for THIS race when that
+//                 isn't your marble (a tap on the standings board); forgotten
+//                 when the race ends or another camera is chosen
+//   autoFollow    the standing preference: switch to the follow camera when
+//                 your marble races. null = never asked, true / false = the
+//                 visitor's explicit answer (remembered on this device).
+let camTargetId = null;
+let autoFollow = null;
+try {
+  const v = localStorage.getItem('mrAutoFollow');
+  if (v === '1') autoFollow = true;
+  else if (v === '0') autoFollow = false;
+} catch {}
+function setAutoFollow(on) {
+  autoFollow = on == null ? null : !!on;
+  try {
+    if (autoFollow == null) localStorage.removeItem('mrAutoFollow');
+    else localStorage.setItem('mrAutoFollow', autoFollow ? '1' : '0');
+  } catch {}
+  syncCamUI();
+}
+// The marble the follow camera is (or would be) on.
+function camSubjectId() {
+  return camTargetId != null ? camTargetId : followId;
+}
+// Tell the game which lane to mark (your marble) and which to chase (the
+// camera target when there is one, else your marble) for the given race.
 function applyFollow(race) {
   const a = api();
   if (!a || !a.setFollowLane) return;
-  const s = race && followId != null ? race.roster.find((x) => x.marbleId === followId) : null;
-  try { a.setFollowLane(s ? s.lane : null); } catch {}
+  const laneOf = (id) => {
+    const s = race && id != null ? race.roster.find((x) => x.marbleId === id) : null;
+    return s ? s.lane : null;
+  };
+  const fav = laneOf(followId);
+  const cam = laneOf(camTargetId);
+  try {
+    if (a.setCameraLane) {
+      a.setFollowLane(fav);
+      a.setCameraLane(cam);
+    } else a.setFollowLane(cam || fav); // an older game frame: one lane does both
+  } catch {}
+}
+// The race the follow marker / camera should be applied to right now.
+function followStageRace() {
+  const cur = currentRace();
+  return cur && !cur.result ? cur : replaying ? _replayRace : null;
+}
+// Point the follow camera at one racer for this race, without touching the
+// favorite. Picking your own marble here is just "follow my marble".
+function setCamTarget(id) {
+  camTargetId = id === followId ? null : id;
+  setCameraChoice('follow', { quiet: true, keepTarget: true });
 }
 function marbleNameOf(id) {
   const st = model.standings.find((m) => m.id === id);
   return st ? st.name : window.TournamentCore.Tournament.marbleNameFor(id);
 }
 
-// Choosing a favorite never moves the camera: following is a separate,
-// explicit camera choice ("Camera: follow my marble").
+// Choosing a favorite persists it and marks it; what the camera does about it
+// is decided in confirmPick (follow now if it is racing, offer otherwise).
 function setFollow(id, opts = {}) {
-  const changed = id !== followId;
   followId = id;
   saveFollow();
-  const cur = currentRace();
-  applyFollow(cur && !cur.result ? cur : null);
-  if (id == null) followCamSet(false, { quiet: true });
-  buildPickerGrid();
+  applyFollow(followStageRace());
+  if (id == null) {
+    followCamSet(false, { quiet: true });
+    hidePickCard();
+  }
+  renderPicker();
   renderHero();
   renderMyMarble();
   renderPreRace();
   renderDrawer();
-  if (id != null && changed && !opts.quiet) confirmPick(id);
+  if (id != null && !opts.quiet) confirmPick(id);
 }
 
-// A brief, unobtrusive confirmation: one toast line, gone by itself.
+// Where a marble stands right now, from the model: is it in the race on
+// stage, which drawn race is its next, and when that starts if that can be
+// said honestly (exact once announced, the tournament's own pace otherwise).
+function waitFor(race) {
+  if (!race) return {};
+  const now = Date.now();
+  if (race.scheduledStart && !startedRaces.has(race.key)) {
+    const ms = toLocal(race.scheduledStart) - now;
+    if (ms > 0) return { startsInMs: ms };
+    return ms > -8000 ? { startsInMs: 1 } : {}; // due: "starting now"; long overdue: say nothing
+  }
+  // An estimate needs a healthy feed and a steady pace to stand on.
+  const st = eventState();
+  if (document.body.classList.contains('paused') || !['LIVE', 'COUNTDOWN', 'STARTING', 'BETWEEN_RACES'].includes(st)) return {};
+  const races = orderedRaces();
+  const ti = races.indexOf(race);
+  let ai = -1;
+  for (let i = ti - 1; i >= 0; i--) if (races[i].scheduledStart) { ai = i; break; }
+  if (ti < 0 || ai < 0) return {};
+  const starts = races.slice(0, ai + 1).map((r) => (r.scheduledStart ? toLocal(r.scheduledStart) : null));
+  const waitMs = UI.estimateWaitMs({ now, anchorAt: toLocal(races[ai].scheduledStart), racesAhead: ti - ai, cadenceMs: UI.raceCadenceMs(starts) });
+  return waitMs ? { waitMs } : {};
+}
+function liveSpot(race, id) {
+  if (!race || !_lastProg) return null;
+  const slot = race.roster.find((x) => x.marbleId === id);
+  if (!slot) return null;
+  const order = liveOrder(_lastProg);
+  const i = order.findIndex((p) => p.lane === slot.lane);
+  return i < 0 ? null : { placement: i + 1, finished: !!order[i].finished };
+}
+function pickContext(id) {
+  const st = model.standings.find((m) => m.id === id) || null;
+  const { racing, next } = pickerLineups();
+  const racingNow = !!(racing && racing.roster.some((s) => s.marbleId === id));
+  const live = racingNow ? liveSpot(racing, id) : null;
+  const sched = model.champion || racingNow ? null : orderedRaces().find((r) => !r.result && r.roster && r.roster.some((s) => s.marbleId === id)) || null;
+  const w = sched ? waitFor(sched) : {};
+  return {
+    id,
+    standing: st ? st.status : null,
+    racingNow,
+    placement: live ? live.placement : null,
+    finished: live ? live.finished : false,
+    upNext: !!(sched && next && sched.key === next.key),
+    sched,
+    race: sched ? { short: raceShort(sched), ordinal: raceOrdinal(sched), total: TOTAL_RACES } : null,
+    startsInMs: w.startsInMs,
+    waitMs: w.waitMs,
+    fallbackLine: model.standings.length ? statusFor(id, live).line : '',
+  };
+}
+
+// A pick, confirmed: a small card with the marble's artwork and name and
+// where it stands. Racing right now → the camera goes with it (unless
+// auto-follow was turned off). Not racing yet → its race, the wait when that
+// can be said, and the offer to follow it when it does race.
+let _pickCard = null; // { id, timer, hold }
 function confirmPick(id) {
-  const st = model.standings.find((m) => m.id === id);
-  const name = marbleNameOf(id);
+  const ctx = pickContext(id);
+  const out = UI.pickOutcome(ctx);
+  const can3d = rendererState !== 'failed';
+  if (out.followNow && can3d && autoFollow !== false && !replaying) {
+    camTargetId = null;
+    setCameraChoice('follow', { quiet: true });
+  }
+  showPickCard(id);
+  announce(`You're cheering for #${numOf(id)} ${marbleNameOf(id)}. ${out.line}.`);
+}
+// Your marble is on the track right now → put the follow camera on it.
+function followMineIfRacing() {
   const cur = currentRace();
-  const racingNow = cur && !cur.result && startedRaces.has(cur.key) && cur.roster.some((s) => s.marbleId === id);
-  const nxt = nextUpcomingRace();
-  const upNext = nxt && nxt.roster && nxt.roster.some((s) => s.marbleId === id);
-  const tail = racingNow ? 'racing right now' : upNext ? 'in the next race' : st && st.status === 'eliminated' ? 'out this tournament, back in the next one' : st && st.status === 'champion' ? 'the champion' : 'your marble across every tournament';
-  showToast(`Cheering for #${numOf(id)} ${name} · ${tail}`, marbleColor(id), id, 3200);
-  announce(`You're cheering for #${numOf(id)} ${name}.`);
+  if (followId == null || !isLiveNow() || replaying || rendererState === 'failed') return false;
+  if (!cur.roster.some((s) => s.marbleId === followId)) return false;
+  camTargetId = null;
+  setCameraChoice('follow', { quiet: true });
+  return true;
+}
+function renderPickCard() {
+  const pc = _pickCard;
+  const card = el('pickCard');
+  if (!pc || !card || card.hidden) return;
+  const ctx = pickContext(pc.id);
+  const out = UI.pickOutcome(ctx);
+  const can3d = rendererState !== 'failed';
+  const following = followCamOn && !tvMode && camSubjectId() === pc.id;
+  const title = `Cheering for #${numOf(pc.id)} ${marbleNameOf(pc.id)}`;
+  if (el('pcTitle').textContent !== title) {
+    el('pcTitle').textContent = title;
+    el('pcArt').innerHTML = swatchHtml(pc.id, marbleColor(pc.id), 'sw xl');
+  }
+  if (el('pcLine').textContent !== out.line) el('pcLine').textContent = out.line;
+  // The camera half: what it is doing, or the one-tap offer.
+  let cam = '';
+  let act = '';
+  if (can3d && out.kind === 'racing' && !ctx.finished) {
+    if (following) cam = 'Camera is following';
+    else act = 'Follow with camera';
+  } else if (can3d && out.offerFollow) {
+    if (autoFollow === true) cam = 'Camera will follow when it races';
+    else act = 'Follow it when it races';
+  }
+  const camEl = el('pcCam');
+  camEl.hidden = !cam;
+  if (camEl.textContent !== cam) camEl.textContent = cam;
+  const actEl = el('pcAct');
+  actEl.hidden = !act;
+  if (actEl.textContent !== act) actEl.textContent = act;
+  actEl.dataset.act = out.kind === 'racing' ? 'now' : 'auto';
+}
+function showPickCard(id) {
+  const card = el('pickCard');
+  if (!card) return;
+  if (_pickCard) clearTimeout(_pickCard.timer);
+  _pickCard = { id, timer: 0 };
+  // The pick card replaces any toast on the same spot.
+  const t = el('raceToast');
+  if (t) { clearTimeout(_toastTimer); t.classList.remove('show'); t.hidden = true; }
+  // Sit just above the bottom bar, whatever height it has at this width.
+  const bar = document.querySelector('.bottom-bar');
+  if (bar) card.style.bottom = Math.max(0, Math.round(window.innerHeight - bar.getBoundingClientRect().top) + 10) + 'px';
+  card.hidden = false;
+  el('pcTitle').textContent = '';
+  renderPickCard();
+  card.classList.remove('show');
+  void card.offsetWidth; // restart the pop animation
+  card.classList.add('show');
+  armPickCard(el('pcAct').hidden ? 4500 : 9000);
+}
+function armPickCard(ms) {
+  if (!_pickCard) return;
+  clearTimeout(_pickCard.timer);
+  _pickCard.timer = setTimeout(() => {
+    const card = el('pickCard');
+    // Someone reading or reaching for the button keeps it open.
+    if (card && (card.matches(':hover') || card.contains(document.activeElement))) return armPickCard(2000);
+    hidePickCard();
+  }, ms);
+}
+function hidePickCard() {
+  const card = el('pickCard');
+  if (_pickCard) clearTimeout(_pickCard.timer);
+  _pickCard = null;
+  if (!card || card.hidden) return;
+  if (card.contains(document.activeElement)) { try { document.activeElement.blur(); } catch {} }
+  card.classList.remove('show');
+  card.hidden = true;
+}
+{
+  if (el('pcClose')) el('pcClose').addEventListener('click', hidePickCard);
+  if (el('pcAct'))
+    el('pcAct').addEventListener('click', () => {
+      if (!_pickCard) return;
+      // Either way this is the visitor saying "yes, follow my marble" — and
+      // if its race is already on (the gate may have opened since the card
+      // was drawn), that means now.
+      setAutoFollow(true);
+      followMineIfRacing();
+      renderPickCard();
+      armPickCard(2600);
+    });
 }
 
 // Live placement while your marble races (fed from the getProgress poll,
@@ -741,12 +963,16 @@ function updateMyLive(race, prog) {
 // Everything the status needs, from the model — the rule itself lives in
 // the unit-tested UIModel.yourMarbleStatus.
 function myStatus() {
-  const id = followId;
-  const st = followedStanding();
+  return statusFor(followId, _myLive);
+}
+// The same rule for any marble: `live` is its { placement, finished } in the
+// race on stage when known.
+function statusFor(id, live) {
+  const st = model.standings.find((m) => m.id === id) || null;
   const cur = currentRace();
-  const live = cur && !cur.result && startedRaces.has(cur.key);
+  const isLive = cur && !cur.result && startedRaces.has(cur.key);
   const onStage = replaying ? null : cur;
-  const racingNow = !!(live && onStage && onStage.roster.some((s) => s.marbleId === id));
+  const racingNow = !!(isLive && onStage && onStage.roster.some((s) => s.marbleId === id));
   const nxt = nextUpcomingRace();
   const upNext = !!(nxt && !startedRaces.has(nxt.key) && nxt.roster && nxt.roster.some((s) => s.marbleId === id));
   const road = roadFor(id);
@@ -760,8 +986,8 @@ function myStatus() {
   return UI.yourMarbleStatus({
     standing: st ? st.status : null,
     racingNow,
-    placement: racingNow && _myLive ? _myLive.placement : null,
-    finished: racingNow && _myLive ? _myLive.finished : false,
+    placement: racingNow && live ? live.placement : null,
+    finished: racingNow && live ? live.finished : false,
     upNext,
     nextLabel: nxt ? raceShort(nxt) : '',
     scheduled: curInfo(sched),
@@ -800,7 +1026,7 @@ function renderMyMarble() {
     const tag = wrap.querySelector('.mm-k .tag');
     if (tag && tag.textContent !== s.tag) tag.textContent = s.tag;
     const cam = wrap.querySelector('#mmCam');
-    if (cam) cam.setAttribute('aria-pressed', followCamOn ? 'true' : 'false');
+    if (cam) cam.setAttribute('aria-pressed', followCamOn && camTargetId == null ? 'true' : 'false');
     return;
   }
   wrap.dataset.key = key;
@@ -811,7 +1037,7 @@ function renderMyMarble() {
     `<span class="mm-name"><small>#${numOf(followId)}</small>${esc(st ? st.name : marbleNameOf(followId))}</span>` +
     `<span class="mm-line" title="${esc(career)}">${esc(s.line)}</span></span>` +
     `<span class="mm-acts">` +
-    (no3d ? '' : `<button class="mm-cam" id="mmCam" aria-pressed="${followCamOn ? 'true' : 'false'}" aria-label="Camera: follow my marble" title="Camera follows your marble while it races"><span class="dot" aria-hidden="true"></span><span class="lg-only">Camera: follow my marble</span><span class="sm-only">Follow camera</span></button>`) +
+    (no3d ? '' : `<button class="mm-cam" id="mmCam" aria-pressed="${followCamOn && camTargetId == null ? 'true' : 'false'}" aria-label="Camera: follow my marble" title="Camera follows your marble whenever it races"><span class="dot" aria-hidden="true"></span><span class="lg-only">Camera: follow my marble</span><span class="sm-only">Follow camera</span></button>`) +
     `<button class="btn quiet sm mm-change" id="mmChange" aria-label="Change marble" title="Change marble">Change</button>` +
     `</span></div>`;
 }
@@ -820,7 +1046,7 @@ function renderMyMarble() {
   if (wrap)
     wrap.addEventListener('click', (e) => {
       if (e.target.closest('#mmPick') || e.target.closest('#mmChange') || e.target.closest('#mmBall')) { openPicker(); return; }
-      if (e.target.closest('#mmCam')) followCamSet(!followCamOn);
+      if (e.target.closest('#mmCam')) toggleMyFollowCam();
     });
 }
 
@@ -876,13 +1102,60 @@ function renderHero() {
   const hero = el('pickHero');
   if (!hero) return;
   const show = !introDone() && !replaying && el('pickerModal').hidden && el('howModal').hidden;
-  if (hero.hidden === !show) return;
-  hero.hidden = !show;
-  document.body.classList.toggle('hero-open', show);
+  if (hero.hidden !== !show) {
+    hero.hidden = !show;
+    // While the intro is up it is the one place that asks "pick a marble":
+    // the bottom-left card (which says the same thing) steps aside.
+    document.body.classList.toggle('hero-open', show);
+  }
+  if (show) renderHeroPreview();
 }
+// The five marbles racing now — or, in the countdown, the five about to —
+// right inside the intro: one tap picks one. Real lineup or nothing.
+let _heroSig = '';
+function renderHeroPreview() {
+  const wrap = el('heroPreview');
+  if (!wrap) return;
+  const { racing, next } = pickerLineups();
+  const race = racing || next;
+  if (!race) {
+    if (!wrap.hidden) { wrap.hidden = true; _heroSig = ''; }
+    return;
+  }
+  const w = racing ? {} : waitFor(race);
+  const when = racing ? 'Racing now' : w.startsInMs != null ? (w.startsInMs <= 5000 ? 'Starting now' : `Up next · starts in ${fmtClock(w.startsInMs)}`) : 'Up next';
+  const label = `${racing ? '<span class="hp-live"><i class="li-dot" aria-hidden="true"></i>LIVE</span>' : ''}<span>${esc(when)} · ${esc(raceShort(race))} — tap one to cheer for it</span>`;
+  const lab = el('heroPreviewLabel');
+  if (lab.dataset.html !== label) { lab.dataset.html = label; lab.innerHTML = label; }
+  const sig = race.key + '|' + race.roster.map((s) => s.marbleId).join(',') + '|' + (marbleManifest ? 1 : 0);
+  if (sig !== _heroSig) {
+    // A different five: hold taps for a moment so a finger already moving
+    // doesn't pick a marble that just appeared under it.
+    if (_heroSig && !wrap.hidden) _heroGuardUntil = Date.now() + PICKER_GUARD_MS;
+    _heroSig = sig;
+    const row = el('heroPreviewRow');
+    const hadFocus = row.contains(document.activeElement);
+    row.innerHTML = race.roster
+      .map((s) => `<button class="hp-m" data-id="${s.marbleId}" aria-label="Cheer for #${numOf(s.marbleId)} ${esc(s.marbleName)}" style="--fc-c:${esc(s.color)}">${swatchHtml(s.marbleId, s.color, 'sw hp-sw')}<span class="hp-num">#${numOf(s.marbleId)}</span><span class="hp-name">${esc(s.marbleName)}</span></button>`)
+      .join('');
+    if (hadFocus) { try { el('heroPick').focus({ preventScroll: true }); } catch {} }
+  }
+  wrap.hidden = false;
+}
+let _heroGuardUntil = 0;
 {
   if (el('heroPick')) el('heroPick').addEventListener('click', () => { markIntroDone(); openPicker(); });
   if (el('heroSkip')) el('heroSkip').addEventListener('click', () => { markIntroDone(); try { gameFrame.focus(); } catch {} });
+  if (el('heroPreviewRow'))
+    el('heroPreviewRow').addEventListener('click', (e) => {
+      const b = e.target.closest('.hp-m');
+      if (!b || Date.now() < _heroGuardUntil) return;
+      const id = Number(b.dataset.id);
+      if (!Number.isFinite(id)) return;
+      // Same smart selection as the picker; picking is what ends the intro.
+      setFollow(id);
+      try { gameFrame.focus(); } catch {}
+    });
 }
 
 // "How it works": the same explanation, on demand from the menu.
@@ -920,74 +1193,249 @@ function closeHow() {
 }
 
 // ---- picker --------------------------------------------------------------------
-const picker = { filter: 'alive', query: '', userFilter: false };
+// Four tabs: the five racing now, the five up next (both straight from the
+// published draw — a lineup that isn't drawn is never shown), everyone still
+// competing, and all 100. The first two are big racer cards; the field tabs
+// are the compact grid.
+const picker = { tab: 'all', query: '', userTab: false };
 let _pickerOpener = null;
-function pickerVisible() {
-  const list = model.standings.length ? model.standings : Array.from({ length: 100 }, (_, i) => ({ id: i + 1, name: marbleNameOf(i + 1), status: null }));
-  return UI.filterMarbles(list, { filter: picker.filter, query: picker.query });
+let _pickerSig = ''; // what the panel currently shows (tab + marbles)
+let _pickerGuardUntil = 0; // taps on the panel are ignored until then (the lineup just changed under the finger)
+const PICKER_GUARD_MS = 450;
+function pickerLineups() {
+  return UI.pickerLineups({ races: orderedRaces(), currentKey: model.currentKey, live: isLiveNow() && !replaying, champion: model.champion });
 }
-function buildPickerGrid() {
-  const grid = el('pickerGrid');
-  if (!grid || el('pickerModal').hidden) return;
-  const loaded = model.standings.length > 0;
-  const q = picker.query;
-  const list = pickerVisible();
-  const alive = loaded ? model.standings.filter((m) => m.status === 'alive').length : null;
-  el('pkAlive').setAttribute('aria-pressed', picker.filter === 'alive' ? 'true' : 'false');
-  el('pkAll').setAttribute('aria-pressed', picker.filter === 'all' ? 'true' : 'false');
-  el('pkAlive').disabled = !loaded;
-  el('pkAlive').textContent = loaded && alive != null ? `Still competing (${model.champion ? 1 : alive})` : 'Still competing';
-  // Note line: what the list is, and what an "out" marble means.
-  const note = el('pickerNote');
-  if (!loaded) note.textContent = 'Loading the field — names are ready, tournament status is on its way.';
-  else if (model.champion) note.textContent = `Tournament complete — #${numOf(model.champion.id)} ${model.champion.name} is champion. Everyone races again next tournament.`;
-  else if (picker.filter === 'alive') note.textContent = alive === 100 ? 'All 100 marbles are still in.' : `${alive} still competing. Marbles marked "out" return next tournament — you can still choose one as a long-term favorite.`;
-  else note.textContent = 'Marbles marked "Out this tournament" return next tournament. You can still choose one as a long-term favorite.';
-  const empty = el('pickerEmpty');
-  if (!list.length) {
-    grid.innerHTML = '';
-    empty.hidden = false;
-    empty.textContent = q
-      ? `No marble matches "${q}".${picker.filter === 'alive' ? ' Try "All 100" to include marbles that are out.' : ''}`
-      : picker.filter === 'alive' ? 'No marbles are still competing right now.' : 'No marbles to show.';
-  } else {
-    empty.hidden = true;
-    grid.innerHTML = list
-      .map((m) => {
-        const cls = (m.status === 'eliminated' ? ' out' : m.status === 'champion' ? ' champ' : '') + (m.id === followId ? ' followed' : '');
-        const status = m.status === 'eliminated' ? 'Out this tournament' : m.status === 'champion' ? 'Champion' : m.status === 'alive' ? 'Still in' : '';
-        return (
-          `<button class="pk${cls}" role="listitem" data-id="${m.id}" aria-pressed="${m.id === followId ? 'true' : 'false'}" aria-label="#${numOf(m.id)} ${esc(m.name)}${status ? ' — ' + status : ''}"><span class="pk-in">` +
-          swatchHtml(m.id, marbleColor(m.id)) +
-          `<span class="pk-num">#${numOf(m.id)}</span><span class="pk-name">${esc(m.name)}</span>` +
-          `<span class="pk-status">${status}</span></span></button>`
-        );
-      })
-      .join('');
+function pickerField() {
+  return model.standings.length ? model.standings : Array.from({ length: 100 }, (_, i) => ({ id: i + 1, name: marbleNameOf(i + 1), status: null }));
+}
+function pickerVisible() {
+  const { racing, next } = pickerLineups();
+  const race = picker.tab === 'racing' ? racing : picker.tab === 'next' ? next : null;
+  return UI.filterMarbles(pickerField(), { filter: picker.tab, query: picker.query, ids: race ? race.roster.map((s) => s.marbleId) : null });
+}
+const careerOf = (id) => UI.careerStats(_careersState === 'ok' && _careers ? _careers.get(id) || { races: 0, wins: 0, titles: 0 } : null);
+const statText = (v, suffix = '') => (v == null ? (_careersState === 'loading' ? '…' : '—') : v + suffix);
+// One line for a racer card: live position while it races, the start when
+// it's up next.
+function featuredStatus(id, race, isRacing) {
+  if (isRacing) {
+    const live = liveSpot(race, id);
+    if (!live) return 'On track';
+    return live.finished ? `Finished ${ordinal(live.placement)}` : ordinal(live.placement);
   }
+  const w = waitFor(race);
+  if (w.startsInMs != null) return w.startsInMs <= 5000 ? 'Starting now' : `Starts in ${fmtClock(w.startsInMs)}`;
+  if (w.waitMs) return `Starts in ${UI.waitPhrase(w.waitMs)}`;
+  return `Race ${raceOrdinal(race)} of ${TOTAL_RACES}`;
+}
+function featuredCardHtml(m, race, isRacing) {
+  const slot = race.roster.find((s) => s.marbleId === m.id);
+  const color = (slot && slot.color) || marbleColor(m.id);
+  const c = careerOf(m.id);
+  const mine = m.id === followId;
+  const label = `#${numOf(m.id)} ${m.name}`;
+  return (
+    `<div class="fc${mine ? ' sel' : ''}${isRacing ? ' racing' : ''}" role="listitem" data-id="${m.id}" style="--fc-c:${esc(color)}">` +
+    `<span class="fc-art">${swatchHtml(m.id, color, 'sw fc-sw')}</span>` +
+    `<span class="fc-id"><span class="fc-num">#${numOf(m.id)}</span><span class="fc-name">${esc(m.name)}</span></span>` +
+    `<span class="fc-status">${isRacing ? '<span class="fc-live"><i class="li-dot" aria-hidden="true"></i>LIVE</span>' : '<span class="fc-up">Up next</span>'}<b class="fc-pos">${esc(featuredStatus(m.id, race, isRacing))}</b></span>` +
+    `<span class="fc-stats">` +
+    `<span class="fc-stat"><b>${statText(c.wins)}</b><small>Wins</small></span>` +
+    `<span class="fc-stat"><b>${statText(c.titles)}</b><small>Titles</small></span>` +
+    `<span class="fc-stat"><b>${statText(c.winPct, '%')}</b><small>Win rate</small></span>` +
+    `</span>` +
+    `<button class="btn primary fc-cheer" data-id="${m.id}" aria-pressed="${mine ? 'true' : 'false'}" aria-label="${mine ? 'Your marble: ' + esc(label) : 'Cheer for ' + esc(label)}">${mine ? '✓ Your marble' : 'Cheer for me'}</button>` +
+    `</div>`
+  );
+}
+// Field-grid status: where the marble is in this tournament, in two words.
+function gridStatus(m, sets) {
+  if (m.status === 'eliminated') return 'Out this tournament';
+  if (m.status === 'champion') return 'Champion';
+  if (sets.racing.has(m.id)) return 'Racing now';
+  if (sets.next.has(m.id)) return 'Up next';
+  if (m.status !== 'alive') return '';
+  if (sets.final.has(m.id)) return 'Finalist';
+  if (sets.semis.has(m.id)) return 'Semifinalist';
+  return 'Still in';
+}
+function emptyPickerHtml(tab, q, lu, loaded) {
+  const wide = (label, to) => `<button class="btn" data-goto="${to}">${label}</button>`;
+  if (q) {
+    const where = tab === 'racing' ? ' in the race running now' : tab === 'next' ? ' in the next race' : tab === 'alive' ? ' among the marbles still competing' : '';
+    return `<p>No marble matches “${esc(q)}”${where}.</p>` + (tab !== 'all' ? wide('Search all 100 marbles', 'all') : '');
+  }
+  if (!loaded) return '<p>Loading the live race…</p>' + wide('Browse all 100 marbles', 'all');
+  if (model.champion) return `<p>The tournament is complete — 🏆 #${numOf(model.champion.id)} ${esc(model.champion.name)} is champion. A new one starts soon, with all 100 marbles back in.</p>` + wide('Browse all 100 marbles', 'all');
+  if (tab === 'racing') {
+    const nxt = lu.next;
+    const w = nxt ? waitFor(nxt) : {};
+    const when = nxt ? ` ${raceShort(nxt)}${w.startsInMs != null ? (w.startsInMs <= 5000 ? ' is starting now' : ` starts in ${fmtClock(w.startsInMs)}`) : ' is next'}.` : '';
+    return `<p>No race is running right now.${esc(when)}</p>` + (nxt ? wide('See who’s up next', 'next') : wide('See who’s still competing', 'alive'));
+  }
+  if (tab === 'next') {
+    const round = activeRound();
+    const why = round === 'heats' ? 'The semifinal lineups are drawn after the last qualifier.' : round === 'semis' ? 'The final’s lineup is drawn after the last semifinal.' : round === 'final' ? 'This is the last race of the tournament.' : 'The next lineup hasn’t been drawn yet.';
+    return `<p>${why}</p>` + (lu.racing ? wide('See who’s racing now', 'racing') : wide('See who’s still competing', 'alive'));
+  }
+  return tab === 'alive' ? '<p>No marbles are still competing right now.</p>' + wide('Browse all 100 marbles', 'all') : '<p>No marbles to show.</p>';
+}
+// Render the open picker from the model. Safe to call on every model change
+// and every tick: the tab strip, note and counts are patched in place; the
+// panel is rebuilt only when WHAT it shows changes (tab, marbles, pick), and
+// then focus goes back to the same marble if it is still there. The search
+// box and the visitor's typing are never touched.
+function renderPicker() {
+  const modal = el('pickerModal');
+  if (!modal || modal.hidden) return;
+  const loaded = model.standings.length > 0;
+  const lu = pickerLineups();
+  // A default tab follows the lineups ("Up Next" → "Racing Now" as the gate
+  // opens, so the same five stay on screen); a chosen tab never moves.
+  picker.tab = UI.followPickerTab({ tab: picker.tab, userChosen: picker.userTab, query: picker.query, racing: lu.racing, next: lu.next });
+  const tab = picker.tab;
+  const alive = loaded ? (model.champion ? 1 : model.standings.filter((m) => m.status === 'alive').length) : null;
+  const counts = { racing: lu.racing ? lu.racing.roster.length : null, next: lu.next ? lu.next.roster.length : null, alive, all: 100 };
+  for (const t of UI.PICKER_TABS) {
+    const b = modal.querySelector(`.pk-tab[data-tab="${t.key}"]`);
+    if (!b) continue;
+    const on = t.key === tab;
+    b.setAttribute('aria-selected', on ? 'true' : 'false');
+    b.tabIndex = on ? 0 : -1;
+    const n = counts[t.key] != null ? `(${counts[t.key]})` : '';
+    const ne = b.querySelector('.pk-tab-n');
+    if (ne.textContent !== n) ne.textContent = n;
+    const dot = b.querySelector('.pk-live');
+    if (dot) dot.hidden = !lu.racing;
+  }
+  const panel = el('pickerPanel');
+  const tabBtn = modal.querySelector(`.pk-tab[data-tab="${tab}"]`);
+  if (tabBtn) panel.setAttribute('aria-labelledby', tabBtn.id);
+
+  const q = picker.query.trim();
+  const race = tab === 'racing' ? lu.racing : tab === 'next' ? lu.next : null;
+  const featured = !!race;
+  const list = pickerVisible();
+
+  // Note line: what this view is, and — when the feed is unsure — that it is.
+  const connSt = (el('conn') && el('conn').dataset.state) || '';
+  let note = '';
+  if (!loaded) note = 'Loading the field — names are ready, tournament status is on its way.';
+  else if (connSt === 'reconnecting' || connSt === 'offline') note = 'Reconnecting to the live race — this is the last lineup received. Your pick is saved either way.';
+  else if (model.champion) note = featured || !list.length ? '' : `Tournament complete — #${numOf(model.champion.id)} ${model.champion.name} is champion. Everyone races again next tournament.`;
+  else if (tab === 'racing' && race) note = `${raceLabel(race)} · on the track now. ${advanceRule(race)}.`;
+  else if (tab === 'next' && race) note = `${raceLabel(race)} · up next. ${advanceRule(race)}.`;
+  else if (tab === 'alive') note = alive === 100 ? 'All 100 marbles are still in.' : `${alive} still competing. The rest return next tournament.`;
+  else if (tab === 'all') note = 'Marbles marked “Out this tournament” return next tournament. You can still choose one as a long-term favorite.';
+  const noteEl = el('pickerNote');
+  if (noteEl.textContent !== note) noteEl.textContent = note;
+
+  const feat = el('pickerFeatured');
+  const grid = el('pickerGrid');
+  const empty = el('pickerEmpty');
+  const sig = [tab, featured ? race.key : '', featured && tab === 'racing' ? 'r' : '', q.toLowerCase(), list.map((m) => m.id + ':' + (m.status || '')).join(','), followId, marbleManifest ? 1 : 0, _careersState, loaded ? 1 : 0, model.champion ? model.champion.id : ''].join('|');
+  if (sig !== _pickerSig) {
+    // What is on screen is about to change. Remember the marble that has
+    // focus, and hold taps for a moment if cards are being swapped under an
+    // open picker (a finger already on its way must not land on a new marble).
+    const active = document.activeElement;
+    const hadFocus = panel.contains(active) ? active.dataset.id || (active.closest('[data-id]') || {}).dataset?.id || '' : null;
+    const swapped = _pickerSig && _pickerSig.split('|').slice(0, 5).join('|') !== sig.split('|').slice(0, 5).join('|');
+    if (swapped && !_pickerUserChange) _pickerGuardUntil = Date.now() + PICKER_GUARD_MS;
+    _pickerSig = sig;
+    feat.hidden = !(featured && list.length);
+    grid.hidden = featured || !list.length;
+    empty.hidden = !!list.length;
+    if (!list.length) {
+      feat.innerHTML = '';
+      grid.innerHTML = '';
+      empty.innerHTML = emptyPickerHtml(tab, q, lu, loaded);
+    } else if (featured) {
+      grid.innerHTML = '';
+      feat.innerHTML = list.map((m) => featuredCardHtml(m, race, tab === 'racing')).join('');
+    } else {
+      feat.innerHTML = '';
+      const idsIn = (key) => new Set(model.rounds.filter((r) => r.key === key).flatMap((r) => r.races).flatMap((r) => (r.roster || []).map((s) => s.marbleId)));
+      const sets = {
+        racing: new Set(lu.racing ? lu.racing.roster.map((s) => s.marbleId) : []),
+        next: new Set(lu.next ? lu.next.roster.map((s) => s.marbleId) : []),
+        semis: idsIn('semis'),
+        final: idsIn('final'),
+      };
+      grid.innerHTML = list
+        .map((m) => {
+          const status = gridStatus(m, sets);
+          const cls = (m.status === 'eliminated' ? ' out' : m.status === 'champion' ? ' champ' : '') + (status === 'Racing now' ? ' live' : '') + (m.id === followId ? ' followed' : '');
+          return (
+            `<button class="pk${cls}" role="listitem" data-id="${m.id}" aria-pressed="${m.id === followId ? 'true' : 'false'}" aria-label="#${numOf(m.id)} ${esc(m.name)}${status ? ' — ' + status : ''}"><span class="pk-in">` +
+            swatchHtml(m.id, marbleColor(m.id)) +
+            `<span class="pk-num">#${numOf(m.id)}</span><span class="pk-name">${esc(m.name)}</span>` +
+            `<span class="pk-status">${status}</span></span></button>`
+          );
+        })
+        .join('');
+    }
+    if (hadFocus != null) {
+      // Focus was inside the panel: put it back on the same marble, or — if
+      // that marble is no longer shown — on the tab, never on a different one.
+      const again = hadFocus && panel.querySelector(`button[data-id="${hadFocus}"]`);
+      try { (again || tabBtn || el('pickerClose')).focus({ preventScroll: true }); } catch {}
+    }
+  } else if (featured) {
+    // Same five marbles: only the words move (position, countdown).
+    for (const card of feat.children) {
+      const pos = card.querySelector('.fc-pos');
+      const text = featuredStatus(Number(card.dataset.id), race, tab === 'racing');
+      if (pos && pos.textContent !== text) pos.textContent = text;
+    }
+  } else if (!list.length) {
+    // An empty state that names a countdown keeps counting.
+    const html = emptyPickerHtml(tab, q, lu, loaded);
+    if (empty.innerHTML !== html && !empty.contains(document.activeElement)) empty.innerHTML = html;
+  }
+  _pickerUserChange = false;
   el('pickerClear').hidden = followId == null;
   el('pickerRandom').disabled = !list.length;
-  el('pickerFootNote').textContent = followId != null
-    ? `Cheering for #${numOf(followId)} ${marbleNameOf(followId)} — remembered on this device.`
-    : 'Your pick is remembered on this device.';
+  const foot = followId != null ? `Cheering for #${numOf(followId)} ${marbleNameOf(followId)} — remembered on this device.` : 'Your pick is remembered on this device.';
+  if (el('pickerFootNote').textContent !== foot) el('pickerFootNote').textContent = foot;
 }
-function openPicker() {
+let _pickerUserChange = false; // the next panel change is the visitor's own doing (no tap guard)
+function setPickerTab(tab, opts = {}) {
+  picker.tab = tab;
+  picker.userTab = opts.user !== false;
+  _pickerUserChange = true;
+  renderPicker();
+}
+function openPicker(opts = {}) {
   const ov = el('pickerModal');
   if (!ov) return;
   closeMenu();
   closeCamPop();
   closeDrawer();
   closeHow();
+  hidePickCard();
   _pickerOpener = document.activeElement;
-  if (!picker.userFilter) picker.filter = UI.defaultPickerFilter({ standings: model.standings, champion: model.champion });
+  const lu = pickerLineups();
+  if (opts.tab) { picker.tab = opts.tab; picker.userTab = true; }
+  else { picker.tab = UI.defaultPickerTab({ racing: lu.racing, next: lu.next, standings: model.standings, champion: model.champion }); picker.userTab = false; }
   picker.query = '';
   const s = el('pickerSearch');
   if (s) s.value = '';
+  _pickerSig = '';
+  _pickerGuardUntil = 0;
   ov.hidden = false;
-  buildPickerGrid();
+  renderPicker();
   renderHero();
-  if (s && !matchMedia('(pointer: coarse)').matches) s.focus();
-  else el('pickerClose').focus();
+  // Lifetime records change as races finish: refresh a stale copy quietly.
+  if (mode === 'server' && _careersState !== 'loading' && Date.now() - _careersAt > 120000) loadCareers();
+  // With a keyboard at hand, typing a name or number works straight away
+  // (Shift+Tab reaches the tabs, Tab the marbles). On touch, focus goes to
+  // the selected tab instead — nothing that pops a keyboard over the cards.
+  const tabBtn = ov.querySelector('.pk-tab[aria-selected="true"]');
+  try {
+    if (s && !matchMedia('(pointer: coarse)').matches) s.focus({ preventScroll: true });
+    else (tabBtn || el('pickerClose')).focus({ preventScroll: true });
+  } catch {}
 }
 function closePicker() {
   const ov = el('pickerModal');
@@ -998,6 +1446,7 @@ function closePicker() {
   renderHero();
 }
 function surpriseMe() {
+  // Only ever from what is on screen: on "Racing Now" that is the five racers.
   const pool = UI.surprisePool(pickerVisible(), followId);
   if (!pool.length) return false;
   setFollow(pool[(Math.random() * pool.length) | 0].id);
@@ -1007,14 +1456,50 @@ function surpriseMe() {
   const modal = el('pickerModal');
   if (el('pickerClose')) el('pickerClose').addEventListener('click', closePicker);
   if (modal) modal.addEventListener('click', (e) => { if (e.target === modal) closePicker(); });
-  if (el('pickerSearch')) el('pickerSearch').addEventListener('input', (e) => { picker.query = e.target.value; buildPickerGrid(); });
-  for (const id of ['pkAlive', 'pkAll'])
-    if (el(id)) el(id).addEventListener('click', () => { picker.filter = el(id).dataset.filter; picker.userFilter = true; buildPickerGrid(); });
-  if (el('pickerGrid'))
-    el('pickerGrid').addEventListener('click', (e) => {
-      const b = e.target.closest('.pk');
+  if (el('pickerSearch')) {
+    el('pickerSearch').addEventListener('input', (e) => { picker.query = e.target.value; _pickerUserChange = true; renderPicker(); });
+    // Enter picks the marble when the search has narrowed it to exactly one.
+    el('pickerSearch').addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter') return;
+      const list = pickerVisible();
+      if (picker.query.trim() && list.length === 1) { e.preventDefault(); setFollow(list[0].id); closePicker(); }
+    });
+  }
+  const tabs = el('pickerTabs');
+  if (tabs) {
+    tabs.addEventListener('click', (e) => {
+      const b = e.target.closest('.pk-tab');
+      if (b) setPickerTab(b.dataset.tab);
+    });
+    // Tab-list keyboard pattern: arrows / Home / End move and select.
+    tabs.addEventListener('keydown', (e) => {
+      const all = [...tabs.querySelectorAll('.pk-tab')];
+      const i = all.indexOf(document.activeElement);
+      if (i < 0) return;
+      let j = -1;
+      if (e.key === 'ArrowRight' || e.key === 'ArrowDown') j = (i + 1) % all.length;
+      else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') j = (i - 1 + all.length) % all.length;
+      else if (e.key === 'Home') j = 0;
+      else if (e.key === 'End') j = all.length - 1;
+      if (j < 0) return;
+      e.preventDefault();
+      setPickerTab(all[j].dataset.tab);
+      all[j].focus();
+    });
+  }
+  const panel = el('pickerPanel');
+  if (panel)
+    panel.addEventListener('click', (e) => {
+      const go = e.target.closest('[data-goto]');
+      if (go) { setPickerTab(go.dataset.goto); const t = modal.querySelector('.pk-tab[aria-selected="true"]'); if (t) t.focus(); return; }
+      // The whole racer card is the target; its button is the keyboard's way in.
+      const b = e.target.closest('.pk, .fc');
       if (!b) return;
-      setFollow(Number(b.dataset.id));
+      // The lineup changed a moment ago: this tap was aimed at what was there before.
+      if (Date.now() < _pickerGuardUntil) return;
+      const id = Number(b.dataset.id);
+      if (!Number.isFinite(id)) return;
+      setFollow(id);
       closePicker();
     });
   if (el('pickerRandom')) el('pickerRandom').addEventListener('click', () => { if (surpriseMe()) closePicker(); });
@@ -1024,6 +1509,17 @@ function surpriseMe() {
       markIntroDone(); // clearing is a choice, not a fresh visit
       showToast('Favorite cleared', null, null);
       closePicker();
+    });
+  // The picker is a modal dialog: Tab cycles inside it.
+  if (modal)
+    modal.addEventListener('keydown', (e) => {
+      if (e.key !== 'Tab') return;
+      const f = [...modal.querySelectorAll('button, input, a[href]')].filter((x) => !x.disabled && x.tabIndex >= 0 && x.offsetParent !== null);
+      if (!f.length) return;
+      const first = f[0];
+      const last = f[f.length - 1];
+      if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
     });
 }
 
@@ -1259,6 +1755,14 @@ function syncPrMini() {
   if (t) t.textContent = el('prTitle').textContent || 'Race info';
 }
 setInterval(tickPreRaceCountdown, 1000);
+// The picker, the intro's preview and the pick card show live words too
+// (position, "starts in 0:21"): the same once-a-second beat keeps them
+// current. Each one patches text in place and skips unchanged markup.
+setInterval(() => {
+  renderPicker();
+  if (!el('pickHero').hidden) renderHeroPreview();
+  renderPickCard();
+}, 1000);
 
 // True while the game is still building a course or popping its pieces into
 // place — the info card waits so the construction show plays unobstructed.
@@ -1377,7 +1881,8 @@ function renderAll() {
   renderPreRace();
   renderDrawer();
   renderStageFallback();
-  buildPickerGrid();
+  renderPicker();
+  renderPickCard();
   preloadRaceSkins();
 }
 
@@ -1643,7 +2148,7 @@ function hideMoment() {
       if (b) {
         const act = b.dataset.act;
         hideMoment();
-        if (act === 'survivor') { picker.filter = 'alive'; picker.userFilter = true; openPicker(); }
+        if (act === 'survivor') openPicker({ tab: 'alive' });
         else if (act === 'replay') {
           const e2 = eliminationInfo(followId);
           if (e2 && e2.race) startReplayOf(e2.race);
@@ -1704,6 +2209,8 @@ function deferRaceResult(race, msg) {
 function onRaceResult(race) {
   if (!race || !race.result) return;
   if (race.key === model.currentKey || (_replayRace && _replayRace.key === race.key)) resultAtMs = Date.now();
+  // The race a camera target was picked for is over.
+  if (camTargetId != null && race.key === model.currentKey) { camTargetId = null; syncCamUI(); }
   if (followId == null) return;
   const row = race.result.find((x) => x.marbleId === followId);
   if (!row) return; // not our race
@@ -1771,7 +2278,7 @@ function onRoundBuilt(round) {
 function onNewTournament() {
   hideMoment();
   hideChampionCelebration(false);
-  picker.userFilter = false;
+  picker.userTab = false; // the open picker goes back to following the lineups
   if (followId != null) {
     const st = followedStanding();
     if (st) showToast(`New tournament — #${numOf(followId)} ${st.name} is back in the field`, marbleColor(followId), followId, 4000);
@@ -1866,6 +2373,10 @@ function onMessage(msg) {
       break;
     case 'tournament_complete':
       model.champion = msg.champion;
+      // The standings that came with the final's result were written before
+      // the champion was declared (the winner reads as merely "out of
+      // races"): mark it here so the card, the picker and the field agree.
+      if (msg.champion) model.standings = model.standings.map((m) => (m.id === msg.champion.id ? { ...m, status: 'champion' } : m));
       model.currentKey = null;
       resultAtMs = resultAtMs || Date.now();
       renderAll();
@@ -2699,6 +3210,12 @@ function tvDirector() {
 // Apply a camera choice. `follow` is the chase cam riding your marble's lane
 // (the leader when it isn't racing); anything but `auto` turns the director off.
 function setCameraChoice(choice, opts = {}) {
+  // A board-picked camera target lasts only while the follow camera it was
+  // picked for does; any other choice (or "follow my marble") drops it.
+  if (!opts.keepTarget && camTargetId != null) {
+    camTargetId = null;
+    if (choice !== 'follow') applyFollow(followStageRace());
+  }
   camChoice = choice;
   followCamOn = choice === 'follow';
   _camChoiceRace = choice === 'auto' ? null : (currentRace() || {}).key || null;
@@ -2714,8 +3231,7 @@ function setCameraChoice(choice, opts = {}) {
       else {
         if (a.setSplit) a.setSplit(false);
         if (choice === 'follow') {
-          const cur = currentRace();
-          applyFollow(cur && !cur.result ? cur : replaying ? _replayRace : null);
+          applyFollow(followStageRace());
           if (a.setCamera) a.setCamera('chase');
         } else if (a.setCamera) a.setCamera(choice);
       }
@@ -2724,11 +3240,22 @@ function setCameraChoice(choice, opts = {}) {
   if (!opts.quiet) closeCamPop();
   syncCamUI();
   renderMyMarble();
+  renderPickCard();
 }
 function followCamSet(on, opts = {}) {
   if (on && followId == null) return;
-  if (on === followCamOn) { if (!opts.quiet) syncCamUI(); return; }
+  if (on === followCamOn && camTargetId == null) { if (!opts.quiet) syncCamUI(); return; }
   setCameraChoice(on ? 'follow' : 'auto', { quiet: true });
+}
+// The "Camera: follow my marble" button on the your-marble card. Pressing it
+// is the visitor's explicit answer about following, so it also sets the
+// standing preference: on → the camera goes with the marble whenever it
+// races; off → it never does that by itself again (until turned back on).
+function toggleMyFollowCam() {
+  const on = !(followCamOn && !tvMode && camTargetId == null);
+  setAutoFollow(on);
+  followCamSet(on, { quiet: true });
+  showToast(on ? 'Camera follows your marble whenever it races' : 'Camera won’t follow your marble by itself', followId != null ? marbleColor(followId) : null, followId, 2800);
 }
 const CAM_WORDS = { auto: 'Auto', follow: 'Following', overview: 'Overview', action: 'Action', top: 'Top', split: 'Split' };
 function syncCamUI() {
@@ -2738,12 +3265,12 @@ function syncCamUI() {
   // A keyboard shortcut inside the game is a manual choice too: reflect it.
   if (!tvMode) {
     const map = { chase: 'follow', overview: 'overview', action: 'action', top: 'top', split: 'split' };
-    if (map[cam] && map[cam] !== camChoice && !(cam === 'chase' && camChoice === 'follow')) { camChoice = map[cam]; followCamOn = camChoice === 'follow'; }
+    if (map[cam] && map[cam] !== camChoice && !(cam === 'chase' && camChoice === 'follow')) { camChoice = map[cam]; followCamOn = camChoice === 'follow'; if (!followCamOn) camTargetId = null; }
   }
   const pop = el('camPop');
   if (pop)
     pop.querySelectorAll('.cp-mode').forEach((b) => {
-      const on = tvMode ? b.dataset.mode === 'auto' : b.dataset.mode === camChoice;
+      const on = tvMode ? b.dataset.mode === 'auto' : b.dataset.mode === camChoice && !(camChoice === 'follow' && camTargetId != null);
       b.setAttribute('aria-pressed', on ? 'true' : 'false');
       if (b.dataset.mode === 'follow') {
         b.disabled = followId == null;
@@ -2751,11 +3278,18 @@ function syncCamUI() {
       }
     });
   const word = el('camWord');
-  if (word) word.textContent = tvMode ? 'Auto' : CAM_WORDS[camChoice] || 'Camera';
+  if (word) word.textContent = tvMode ? 'Auto' : camChoice === 'follow' && camTargetId != null ? `On #${numOf(camTargetId)}` : CAM_WORDS[camChoice] || 'Camera';
   const now = el('cpNow');
-  if (now) now.textContent = tvMode ? `Auto is choosing the shots · now: ${cam}` : '';
+  if (now) now.textContent = tvMode ? `Auto is choosing the shots · now: ${cam}` : camChoice === 'follow' && camTargetId != null ? `Camera is on #${numOf(camTargetId)} ${marbleNameOf(camTargetId)} for this race` : '';
   const mc = el('mmCam');
-  if (mc) mc.setAttribute('aria-pressed', followCamOn && !tvMode ? 'true' : 'false');
+  if (mc) mc.setAttribute('aria-pressed', followCamOn && !tvMode && camTargetId == null ? 'true' : 'false');
+  const af = el('cpAutoFollow');
+  if (af) {
+    af.setAttribute('aria-checked', autoFollow === true ? 'true' : 'false');
+    af.disabled = followId == null;
+    el('cpAutoState').textContent = autoFollow === true ? 'On' : 'Off';
+    el('cpAutoHint').textContent = followId == null ? 'Pick a marble first' : 'Switch to the follow camera whenever my marble races';
+  }
 }
 function closeCamPop() {
   const pop = el('camPop');
@@ -2779,6 +3313,15 @@ function closeCamPop() {
       if (!pop.hidden && !pop.contains(e.target) && e.target !== btn && !btn.contains(e.target)) { pop.hidden = true; btn.setAttribute('aria-expanded', 'false'); }
     });
     pop.querySelectorAll('.cp-mode').forEach((b) => b.addEventListener('click', () => setCameraChoice(b.dataset.mode)));
+    const af = el('cpAutoFollow');
+    if (af)
+      af.addEventListener('click', () => {
+        const on = autoFollow !== true;
+        setAutoFollow(on);
+        // Turning it on while your marble is on the track takes effect now.
+        if (on) followMineIfRacing();
+        renderPickCard();
+      });
   }
   // The director is the DEFAULT; a reload keeps a manual choice for the race
   // it was made in (startReplay hands the next race back to the director).

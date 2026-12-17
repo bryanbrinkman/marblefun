@@ -105,7 +105,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, summary:focus-visibl
    bottom bar, so they never cover the intro or the controls. */
 .stage-state { position: absolute; inset: 0; z-index: 4; pointer-events: none; display: none; overflow-y: auto; padding: calc(var(--top-h) + 20px) 16px calc(var(--bottom-h) + 20px + var(--safe-b)); }
 .stage[data-renderer='failed'] .stage-state { display: flex; flex-direction: column; align-items: center; justify-content: flex-start; }
-body.hero-open .stage-state { padding-top: 300px; }
+body.hero-open .stage-state { padding-top: 420px; }
 /* The one loading screen: covers the stage from the first paint (no blank
    stage, nothing of the game's own loader shows through), then fades out
    once the game reports its first usable frame. */
@@ -218,6 +218,14 @@ body.hero-open .stage-state { padding-top: 300px; }
 .cp-mode[aria-pressed='true'] b::after { content: ' · on'; font-weight: 700; font-size: 0.75rem; }
 .cp-mode[disabled] { opacity: 0.55; cursor: not-allowed; }
 .cp-mode.small { min-height: 42px; padding: 7px 12px; }
+/* The standing preference (auto-follow), apart from this race's camera. */
+.cp-auto { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; margin-top: 6px; padding: 9px 12px; min-height: 48px; text-align: left; cursor: pointer; border-radius: var(--radius-s); border: 1px dashed var(--line); background: transparent; }
+.cp-auto b { display: block; font-size: 0.8125rem; font-weight: 800; }
+.cp-auto small { display: block; font-size: 0.75rem; color: var(--muted); line-height: 1.35; }
+.cp-auto:hover { background: var(--panel-2); }
+.cp-auto[disabled] { opacity: 0.55; cursor: not-allowed; }
+.cp-state { flex: none; font-size: 0.75rem; font-weight: 700; color: var(--muted); padding: 2px 9px; border-radius: 999px; border: 1px solid var(--line); }
+.cp-auto[aria-checked='true'] .cp-state { color: var(--live); border-color: rgba(53, 208, 127, 0.45); }
 .cp-more, .cp-kbd { margin-top: 4px; }
 .cp-more summary, .cp-kbd summary { cursor: pointer; font-size: 0.8125rem; font-weight: 700; color: var(--muted); padding: 9px 10px; min-height: 38px; display: flex; align-items: center; border-radius: var(--radius-s); }
 .cp-more summary:hover, .cp-kbd summary:hover { color: var(--text); background: var(--panel-2); }
@@ -241,7 +249,21 @@ body.hero-open .stage-state { padding-top: 300px; }
 .hero-title { margin: 0; font-size: clamp(1.25rem, 3.4vw, 1.625rem); font-weight: 900; line-height: 1.15; }
 .hero-tag { margin: 0; font-size: 0.875rem; color: var(--muted); max-width: 46ch; }
 .hero-actions { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; margin-top: 6px; }
+.hero-actions .btn { min-height: 46px; }
+/* The five racing now / up next, pickable right here. */
+.hero-preview { width: 100%; margin-top: 6px; }
+.hp-label { display: flex; align-items: center; justify-content: center; gap: 7px; flex-wrap: wrap; font-size: 0.75rem; font-weight: 700; color: var(--muted); margin-bottom: 6px; }
+.hp-live, .fc-live { display: inline-flex; align-items: center; gap: 5px; font-size: 0.6875rem; font-weight: 900; letter-spacing: 0.06em; color: var(--live); }
+.hp-row { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 6px; }
+.hp-m { display: flex; flex-direction: column; align-items: center; gap: 3px; min-width: 0; min-height: 44px; padding: 8px 2px 6px; cursor: pointer; border-radius: var(--radius-s); border: 1px solid var(--line); background: var(--panel-2); color: var(--text); transition: transform 0.15s ease, border-color 0.15s, background 0.15s; }
+.hp-m:hover { background: var(--panel-3); border-color: var(--fc-c, var(--gold)); transform: translateY(-2px); }
+.hp-sw { width: 46px; height: 46px; box-shadow: 0 0 0 2px var(--fc-c, var(--line)); border-color: transparent; }
+.hp-num { font-size: 0.6875rem; font-weight: 700; color: var(--muted); font-variant-numeric: tabular-nums; line-height: 1.1; }
+.hp-name { width: 100%; padding: 0 2px; font-size: 0.6875rem; font-weight: 800; line-height: 1.15; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 body.hero-open .prerace { display: none; }
+/* The intro already says "pick a marble": the bottom-left card that says the
+   same steps aside while it is up (it keeps its place, so nothing jumps). */
+body.hero-open .my-marble .mm.cta { visibility: hidden; }
 @keyframes rise { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
 
 /* ---------- modals (how it works, picker) ---------- */
@@ -261,20 +283,63 @@ body.hero-open .prerace { display: none; }
 .how-note { font-size: 0.8125rem; }
 
 /* picker */
-.picker { display: flex; flex-direction: column; width: min(640px, 100%); max-height: min(760px, 92vh); padding: 16px 16px 12px; border-radius: var(--radius); background: var(--panel); border: 1px solid var(--line); box-shadow: var(--shadow); }
-.picker-head, .picker-tools, .picker-note, .picker-foot, .picker-empty { flex: none; }
+.picker { display: flex; flex-direction: column; width: min(860px, 100%); max-height: min(780px, 92vh); padding: 16px 16px 12px; border-radius: var(--radius); background: var(--panel); border: 1px solid var(--line); box-shadow: var(--shadow); }
+.picker-head, .pk-tabs, .picker-tools, .picker-note, .picker-foot { flex: none; }
 .picker-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
 .picker-head h2 { margin: 0; font-size: 1.125rem; }
+.picker-head .modal-close { width: 44px; height: 44px; }
+/* Four tabs, one row on a wide sheet and two-by-two on a phone. */
+.pk-tabs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; margin-bottom: 10px; }
+.pk-tab { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 44px; padding: 4px 8px; cursor: pointer; border-radius: var(--radius-s); border: 1px solid var(--line); background: var(--panel-2); color: var(--muted); font-weight: 800; font-size: 0.8125rem; line-height: 1.15; text-align: center; transition: background 0.15s, border-color 0.15s, color 0.15s; }
+.pk-tab:hover { background: var(--panel-3); color: var(--text); }
+.pk-tab[aria-selected='true'] { background: var(--gold); border-color: var(--gold); color: var(--gold-ink); }
+.pk-tab-n { font-variant-numeric: tabular-nums; font-weight: 700; opacity: 0.85; }
+.pk-tab-n:empty { display: none; }
+.pk-live { width: 8px; height: 8px; flex: none; border-radius: 50%; background: var(--live); box-shadow: 0 0 8px var(--live); animation: pulse 2s ease-in-out infinite; }
+.pk-tab[aria-selected='true'] .pk-live { background: #0c7a43; box-shadow: none; }
 .picker-tools { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
-.picker-tools input { flex: 1 1 160px; min-width: 120px; min-height: var(--btn-h); padding: 0 12px; border-radius: var(--radius-s); border: 1px solid var(--line); background: var(--panel-2); color: var(--text); font: inherit; }
+.picker-tools input { flex: 1 1 160px; min-width: 120px; min-height: 44px; padding: 0 12px; border-radius: var(--radius-s); border: 1px solid var(--line); background: var(--panel-2); color: var(--text); font: inherit; }
+.picker-tools .btn, .picker-foot .btn, .picker-empty .btn { min-height: 44px; }
 .seg { display: inline-flex; border: 1px solid var(--line); border-radius: var(--radius-s); overflow: hidden; }
 .seg-btn { min-height: calc(var(--btn-h) - 2px); padding: 0 12px; border: 0; background: var(--panel-2); color: var(--muted); font-weight: 700; font-size: 0.8125rem; cursor: pointer; }
 .seg-btn + .seg-btn { border-left: 1px solid var(--line); }
 .seg-btn[aria-pressed='true'] { background: var(--gold); color: var(--gold-ink); }
 .picker-note { margin: 10px 2px 8px; font-size: 0.8125rem; color: var(--muted); min-height: 1.2em; }
 .picker-note:empty { display: none; }
-.picker-grid { flex: 1; min-height: 160px; overflow-y: auto; display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 8px; padding: 2px; }
-.picker-empty { padding: 30px 10px; text-align: center; color: var(--muted); }
+/* The panel scrolls; the tabs, search and footer around it stay put. */
+.picker-panel { flex: 1 1 auto; min-height: 160px; overflow-y: auto; overscroll-behavior: contain; padding: 3px; }
+.picker-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 8px; }
+.picker-empty { padding: 26px 10px; text-align: center; color: var(--muted); }
+.picker-empty p { margin: 0 0 12px; }
+
+/* Racer cards: the five racing now / up next. Lane colour is the accent. */
+.fc-list { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; }
+.fc {
+  --fc-c: var(--gold);
+  position: relative; display: flex; flex-direction: column; align-items: center; gap: 8px; min-width: 0; padding: 14px 10px 10px; text-align: center; cursor: pointer;
+  border-radius: var(--radius); background: var(--panel-2); background: linear-gradient(180deg, color-mix(in srgb, var(--fc-c) 14%, var(--panel-2)) 0%, var(--panel-2) 62%); border: 1px solid var(--line);
+  transition: transform 0.18s ease, border-color 0.18s, box-shadow 0.18s;
+}
+.fc:hover { transform: translateY(-3px); border-color: var(--fc-c); border-color: color-mix(in srgb, var(--fc-c) 70%, var(--line)); box-shadow: 0 10px 22px rgba(0, 0, 0, 0.35); }
+.fc-art { flex: none; line-height: 0; }
+.fc-sw { width: clamp(72px, 11vw, 104px); height: clamp(72px, 11vw, 104px); border-color: transparent; box-shadow: 0 0 0 3px var(--fc-c), 0 8px 18px rgba(0, 0, 0, 0.4); box-shadow: 0 0 0 3px color-mix(in srgb, var(--fc-c) 55%, transparent), 0 8px 18px rgba(0, 0, 0, 0.4); transition: transform 0.18s ease; }
+.fc:hover .fc-sw { transform: scale(1.05); }
+.fc-id { display: flex; flex-direction: column; align-items: center; min-width: 0; width: 100%; }
+.fc-num { font-size: 0.75rem; font-weight: 800; color: var(--muted); font-variant-numeric: tabular-nums; }
+.fc-name { width: 100%; font-size: 0.9375rem; font-weight: 900; line-height: 1.2; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fc-status { display: flex; align-items: center; justify-content: center; gap: 7px; flex-wrap: wrap; min-height: 1.4em; font-size: 0.75rem; }
+.fc-up { font-size: 0.6875rem; font-weight: 900; letter-spacing: 0.06em; text-transform: uppercase; color: var(--info); }
+.fc-pos { font-weight: 800; font-variant-numeric: tabular-nums; }
+.fc.racing .fc-pos { font-size: 0.9375rem; }
+.fc-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; width: 100%; padding: 7px 2px; border-radius: var(--radius-s); background: rgba(10, 13, 20, 0.45); }
+.fc-stat { display: flex; flex-direction: column; align-items: center; min-width: 0; }
+.fc-stat b { font-size: 0.875rem; font-weight: 900; font-variant-numeric: tabular-nums; line-height: 1.2; }
+.fc-stat small { font-size: 0.625rem; font-weight: 700; color: var(--muted); white-space: nowrap; }
+.fc-cheer { width: 100%; min-height: 44px; padding: 0 8px; margin-top: auto; font-size: 0.8125rem; }
+/* Your marble: a ring and a glow in its own colour. */
+.fc.sel { border-color: var(--fc-c); box-shadow: 0 0 0 2px var(--fc-c); box-shadow: 0 0 0 2px var(--fc-c), 0 0 26px color-mix(in srgb, var(--fc-c) 45%, transparent); }
+.fc.sel .fc-name { color: var(--gold); }
+.fc.sel .fc-cheer { background: transparent; border-color: var(--gold); color: var(--gold); }
 /* A <button> won't size itself from flex children in Chromium, so the flex
    column lives on an inner span and the button is a plain block. */
 .pk {
@@ -293,6 +358,7 @@ body.hero-open .prerace { display: none; }
 .pk.champ .pk-status { color: var(--gold); }
 .pk.followed { border-color: var(--gold); box-shadow: inset 0 0 0 1px var(--gold); }
 .pk.followed .pk-name { color: var(--gold); }
+.pk.live .pk-status { color: var(--live); font-weight: 800; }
 .picker-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 10px; font-size: 0.75rem; color: var(--muted); }
 
 /* ---------- in-race standings board (top-left) ---------- */
@@ -318,6 +384,9 @@ body.hero-open .prerace { display: none; }
 .rb-pos { width: 12px; text-align: right; font-weight: 900; color: var(--muted); font-size: 0.75rem; }
 .rb-num { font-weight: 700; color: var(--muted); font-size: 0.75rem; width: 20px; }
 .rb-row.mine .rb-num, .rb-row.mine .rb-name { color: var(--gold); }
+/* The racer the camera is riding (which need not be your marble). */
+.rb-row.cam .rb-fin:empty { display: inline; }
+.rb-row.cam .rb-fin:empty::before { content: '🎥'; font-size: 0.6875rem; }
 .rb-name { font-weight: 700; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rb-fin { color: var(--live); font-size: 0.75rem; font-weight: 800; }
 .rb-fin:empty { display: none; }
@@ -357,6 +426,19 @@ body.hero-open .prerace { display: none; }
 /* ---------- toast / replay chip / tv static ---------- */
 .race-toast { position: fixed; left: 50%; bottom: calc(var(--bottom-h) + 14px + var(--safe-b)); transform: translateX(-50%) translateY(6px); z-index: 26; display: flex; align-items: center; gap: 8px; padding: 10px 16px; border-radius: 999px; white-space: nowrap; max-width: calc(100vw - 24px); overflow: hidden; text-overflow: ellipsis; background: var(--panel); border: 1px solid var(--line); color: var(--text); font-size: 0.8125rem; font-weight: 700; box-shadow: var(--shadow); opacity: 0; transition: opacity 0.25s, transform 0.25s; pointer-events: none; }
 .race-toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+/* Pick confirmation: artwork, name, where it stands, and the camera offer. */
+.pick-card { position: fixed; left: 50%; bottom: calc(var(--bottom-h) + 14px + var(--safe-b)); transform: translateX(-50%) translateY(8px); z-index: 27; display: flex; align-items: center; gap: 12px; width: max-content; max-width: min(560px, calc(100vw - 24px)); padding: 10px 10px 10px 12px; border-radius: var(--radius); background: var(--panel); border: 1px solid rgba(255, 207, 92, 0.55); box-shadow: var(--shadow); opacity: 0; transition: opacity 0.25s, transform 0.25s; }
+.pick-card.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+.pc-art { flex: none; line-height: 0; }
+.pc-art .sw { width: 56px; height: 56px; }
+.pc-info { display: flex; flex-direction: column; gap: 1px; min-width: 0; flex: 1 1 auto; }
+.pc-title { font-size: 0.9375rem; font-weight: 900; line-height: 1.2; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pc-line { font-size: 0.8125rem; color: var(--text); line-height: 1.3; font-variant-numeric: tabular-nums; }
+.pc-cam { font-size: 0.75rem; font-weight: 700; color: var(--live); }
+.pc-cam::before { content: '🎥 '; }
+.pc-act { flex: none; min-height: 44px; padding: 0 12px; }
+.pc-close { flex: none; width: 44px; height: 44px; border-radius: var(--radius-s); cursor: pointer; border: 1px solid transparent; background: transparent; color: var(--muted); font-size: 0.875rem; line-height: 1; }
+.pc-close:hover { color: var(--text); border-color: var(--line); }
 .replay-chip { position: fixed; top: calc(var(--top-h) + 10px); left: 50%; transform: translateX(-50%); z-index: 26; display: flex; align-items: center; gap: 10px; padding: 0 6px 0 14px; min-height: 38px; border-radius: 999px; background: var(--panel); border: 1px solid rgba(53, 208, 127, 0.5); color: var(--live); font-size: 0.75rem; font-weight: 800; max-width: calc(100vw - 24px); }
 .replay-chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .replay-chip button { cursor: pointer; width: 28px; height: 28px; border-radius: 50%; border: 1px solid rgba(53, 208, 127, 0.5); background: transparent; color: var(--live); font-size: 0.6875rem; line-height: 1; flex: none; }
@@ -505,6 +587,10 @@ body.no3d .race-board { display: none !important; }
 /* The card takes whatever width the view controls leave (a definite width,
    so its text knows where to wrap), capped on wide screens. */
 .my-marble { min-width: 0; flex: 1 1 auto; }
+/* The slot is wider than the card in it: only the card takes clicks, so the
+   empty part never swallows a tap meant for what is behind it. */
+.bottom-bar > .my-marble { pointer-events: none; }
+.my-marble > * { pointer-events: auto; }
 .mm { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; grid-template-areas: 'ball info change' 'ball cam change'; align-items: center; column-gap: 10px; row-gap: 6px; width: 100%; max-width: 440px; min-height: 60px; padding: 8px 10px; border-radius: var(--radius); background: var(--panel); border: 1px solid var(--line); box-shadow: var(--shadow); }
 .mm.cta { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: 'info act'; }
 .mm-ballbtn { grid-area: ball; }
@@ -600,8 +686,39 @@ body.drawer-open .bottom-bar { right: calc(min(420px, 100vw) + 12px); }
   /* Picker + modals as bottom sheets. */
   .modal-veil { align-items: flex-end; padding: 0; }
   .modal, .picker { width: 100%; max-height: 90vh; border-radius: var(--radius) var(--radius) 0 0; padding-bottom: calc(12px + var(--safe-b)); }
+  .picker { max-height: 92vh; max-height: 92dvh; padding: 12px 12px calc(10px + var(--safe-b)); }
   .picker-grid { grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 6px; }
   .pk .sw { width: 48px; height: 48px; }
+  .picker-head { margin-bottom: 8px; }
+  .picker-note { margin: 8px 2px 6px; font-size: 0.75rem; }
+  .picker-foot { margin-top: 6px; }
+  /* Portrait: the five racers stack as rows — artwork, who and how they're
+     doing, and the button within thumb's reach on the right. All five fit
+     without the name or the button being squeezed. */
+  .fc-list { grid-template-columns: 1fr; gap: 6px; }
+  .fc { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; grid-template-areas: 'art id cheer' 'art status cheer' 'art stats cheer'; align-items: center; justify-items: start; column-gap: 10px; row-gap: 1px; padding: 8px 8px 8px 10px; text-align: left; background: linear-gradient(90deg, color-mix(in srgb, var(--fc-c) 16%, var(--panel-2)) 0%, var(--panel-2) 55%); }
+  .fc:hover { transform: none; }
+  .fc-art { grid-area: art; }
+  .fc-sw { width: 60px; height: 60px; }
+  .fc-id { grid-area: id; flex-direction: row; align-items: baseline; gap: 6px; }
+  .fc-name { width: auto; min-width: 0; flex: 1 1 auto; font-size: 0.875rem; }
+  .fc-status { grid-area: status; justify-content: flex-start; flex-wrap: nowrap; white-space: nowrap; min-height: 0; }
+  .fc.racing .fc-pos { font-size: 0.8125rem; }
+  .fc-stats { grid-area: stats; display: flex; gap: 10px; width: auto; padding: 0; background: none; }
+  .fc-stat { flex-direction: row; align-items: baseline; gap: 3px; }
+  .fc-stat b { font-size: 0.75rem; }
+  .fc-cheer { grid-area: cheer; width: auto; min-width: 96px; margin: 0; padding: 0 10px; font-size: 0.75rem; }
+  /* The intro's own row shows the racers; the folded board would sit on its title. */
+  body.hero-open .race-board { display: none; }
+  /* Phone: who and how on the first row, the camera offer full-width under it. */
+  .pick-card { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; grid-template-areas: 'art info close' 'act act act'; column-gap: 10px; row-gap: 8px; width: auto; left: 12px; right: 12px; max-width: none; transform: translateY(8px); }
+  .pick-card.show { transform: none; }
+  .pc-art { grid-area: art; }
+  .pc-info { grid-area: info; }
+  .pc-close { grid-area: close; }
+  .pc-act { grid-area: act; width: 100%; }
+  .pc-title { white-space: normal; }
+  .pc-art .sw { width: 48px; height: 48px; }
   /* Bottom bar: the card takes the width it needs, controls collapse to icons;
      the drawer is a full sheet, so the bar steps aside entirely. */
   /* The bottom bar is taller on phones (two-row card), so everything that
@@ -622,6 +739,11 @@ body.drawer-open .bottom-bar { right: calc(min(420px, 100vw) + 12px); }
   .rb-row { height: 22px; font-size: 0.75rem; }
   .pr-card { width: 100%; }
   .stages { flex-wrap: wrap; }
+}
+@media (max-width: 560px) {
+  .pk-tabs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .hp-sw { width: 40px; height: 40px; }
+  .hero-card { padding: 14px 12px 12px; }
 }
 @media (max-width: 480px) {
   /* Narrow phones: the view controls stack in the corner so the card keeps
@@ -644,12 +766,17 @@ body.drawer-open .bottom-bar { right: calc(min(420px, 100vw) + 12px); }
 }
 @media (max-height: 520px) {
   .hero-tag { display: none; }
+  .hp-name, .hp-num { display: none; }
+  .hp-m { padding: 5px 2px; }
   .race-board { display: none; }
 }
 
 /* ---------- reduced motion ---------- */
 @media (prefers-reduced-motion: reduce) {
-  .li-dot, .spinner, .skeleton, .hero, .pr-card, .drawer, .co-ball, .ss-bar.indeterminate .ss-fill { animation: none !important; }
+  .li-dot, .pk-live, .spinner, .skeleton, .hero, .pr-card, .drawer, .co-ball, .ss-bar.indeterminate .ss-fill { animation: none !important; }
+  .fc, .fc-sw, .hp-m, .pick-card { transition: none; }
+  .fc:hover, .hp-m:hover { transform: none; }
+  .fc:hover .fc-sw { transform: none; }
   .ss-loading { transition: none; }
   .cd-fg, .race-toast, .moment, .champ-overlay { transition: none; }
 }

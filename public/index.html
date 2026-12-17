@@ -169,6 +169,11 @@
           <b>Overview</b><small>The whole course, no cuts</small>
         </button>
       </div>
+      <!-- The standing preference, apart from the camera chosen for this race. -->
+      <button class="cp-auto" id="cpAutoFollow" role="switch" aria-checked="false">
+        <span><b>Auto-follow my marble</b><small id="cpAutoHint">Switch to the follow camera whenever my marble races</small></span>
+        <span class="cp-state" id="cpAutoState">Off</span>
+      </button>
       <details class="cp-more" id="cpMore">
         <summary>More camera options</summary>
         <div class="cp-list">
@@ -195,10 +200,16 @@
     <!-- ================= ONBOARDING: first visit ================================ -->
     <section class="hero" id="pickHero" hidden aria-labelledby="heroTitle">
       <div class="hero-card">
-        <h2 class="hero-title" id="heroTitle">Pick a marble. Watch it race.</h2>
-        <p class="hero-tag">Races run by themselves, all day: 100 marbles, 25 races, one champion — then it starts again. Choose a marble to cheer for, and the camera can follow it.</p>
+        <h2 class="hero-title" id="heroTitle">Who's your marble?</h2>
+        <p class="hero-tag">100 marbles. 25 races. One champion.<br />Pick a marble and follow its journey to the finals.</p>
+        <!-- The five marbles racing now (or about to): one tap picks one, no
+             second dialog. Filled only from the real lineup; hidden without one. -->
+        <div class="hero-preview" id="heroPreview" hidden>
+          <div class="hp-label" id="heroPreviewLabel"></div>
+          <div class="hp-row" id="heroPreviewRow" role="group" aria-labelledby="heroPreviewLabel"></div>
+        </div>
         <div class="hero-actions">
-          <button class="btn primary big" id="heroPick">Pick a marble</button>
+          <button class="btn primary big" id="heroPick">Pick a racer</button>
           <button class="btn quiet big" id="heroSkip">Just watch</button>
         </div>
       </div>
@@ -211,7 +222,7 @@
         <h2 id="howTitle">How Marble Run works</h2>
         <p>Races run automatically, around the clock. Every race is simulated from a published seed, so what you see is exactly what everyone else sees — and exactly what the results record.</p>
         <ol class="how-stages" id="howStages"></ol>
-        <p class="how-note">Pick a marble to cheer for it. Your pick is remembered on this device and stays your marble across tournaments — even after it's knocked out, it comes back in the next one. Following with the camera is separate: turn it on from the camera control whenever you like.</p>
+        <p class="how-note">Pick a marble to cheer for it. Your pick is remembered on this device and stays your marble across tournaments — even after it's knocked out, it comes back in the next one. Following with the camera is separate: pick a marble while it races and the camera rides along, and you can have it follow your marble every time it races — or not at all — from the camera control.</p>
         <div class="modal-actions">
           <button class="btn primary" id="howPick">Pick a marble</button>
           <button class="btn" id="howDone">Got it</button>
@@ -245,8 +256,22 @@
       </button>
     </section>
 
-    <!-- Short toasts: pick confirmation, lead changes, new tournament. -->
+    <!-- Short toasts: lead changes, camera, new tournament. -->
     <div class="race-toast" id="raceToast" hidden aria-hidden="true"></div>
+
+    <!-- Pick confirmation: the marble you just chose, where it stands, and —
+         for a marble that hasn't raced yet — the offer to follow it with the
+         camera when it does. Goes away by itself; never takes focus. -->
+    <div class="pick-card" id="pickCard" hidden role="group" aria-label="Your pick">
+      <span class="pc-art" id="pcArt"></span>
+      <span class="pc-info">
+        <span class="pc-title" id="pcTitle"></span>
+        <span class="pc-line" id="pcLine"></span>
+        <span class="pc-cam" id="pcCam" hidden></span>
+      </span>
+      <button class="btn primary pc-act" id="pcAct" hidden></button>
+      <button class="pc-close" id="pcClose" aria-label="Dismiss">✕</button>
+    </div>
 
     <!-- TV-static transition when a replay hands the stage to the live race. -->
     <div class="tv-static" id="tvStatic" hidden aria-hidden="true">
@@ -277,17 +302,25 @@
           <h2 id="pickerTitle">Pick your marble</h2>
           <button class="modal-close" id="pickerClose" aria-label="Close picker">✕</button>
         </div>
+        <!-- Four views of the field. The first two are the five marbles racing
+             now and the five up next (from the published draw only); counts
+             are filled in from live data. Arrow keys move between tabs. -->
+        <div class="pk-tabs" id="pickerTabs" role="tablist" aria-label="Which marbles to show">
+          <button class="pk-tab" role="tab" id="pkTabRacing" data-tab="racing" aria-controls="pickerPanel" aria-selected="false" tabindex="-1"><span class="pk-live" aria-hidden="true" hidden></span><span class="pk-tab-l">Racing Now</span><span class="pk-tab-n"></span></button>
+          <button class="pk-tab" role="tab" id="pkTabNext" data-tab="next" aria-controls="pickerPanel" aria-selected="false" tabindex="-1"><span class="pk-tab-l">Up Next</span><span class="pk-tab-n"></span></button>
+          <button class="pk-tab" role="tab" id="pkTabAlive" data-tab="alive" aria-controls="pickerPanel" aria-selected="false" tabindex="-1"><span class="pk-tab-l">Still Competing</span><span class="pk-tab-n"></span></button>
+          <button class="pk-tab" role="tab" id="pkTabAll" data-tab="all" aria-controls="pickerPanel" aria-selected="true" tabindex="0"><span class="pk-tab-l">All Marbles</span><span class="pk-tab-n">(100)</span></button>
+        </div>
         <div class="picker-tools">
-          <div class="seg" role="group" aria-label="Show">
-            <button class="seg-btn" id="pkAlive" data-filter="alive" aria-pressed="true">Still competing</button>
-            <button class="seg-btn" id="pkAll" data-filter="all" aria-pressed="false">All 100</button>
-          </div>
-          <input id="pickerSearch" type="search" placeholder="Search by name or number" aria-label="Search marbles by name or number" autocomplete="off" />
+          <input id="pickerSearch" type="search" placeholder="Search by name or number" aria-label="Search marbles by name or number" autocomplete="off" enterkeyhint="search" />
           <button id="pickerRandom" class="btn">🎲 Surprise me</button>
         </div>
         <div class="picker-note" id="pickerNote"></div>
-        <div class="picker-grid" id="pickerGrid" role="list"></div>
-        <div class="picker-empty" id="pickerEmpty" hidden></div>
+        <div class="picker-panel" id="pickerPanel" role="tabpanel" aria-labelledby="pkTabAll">
+          <div class="fc-list" id="pickerFeatured" role="list" hidden></div>
+          <div class="picker-grid" id="pickerGrid" role="list"></div>
+          <div class="picker-empty" id="pickerEmpty" hidden></div>
+        </div>
         <div class="picker-foot">
           <span id="pickerFootNote">Your pick is remembered on this device.</span>
           <button id="pickerClear" class="btn quiet" hidden>Clear favorite</button>
