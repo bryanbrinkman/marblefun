@@ -1,0 +1,41 @@
+# Does the game draw in every browser engine? Runs test/browsers.test.js —
+# the real game page at full and low quality — in Chromium, Firefox and
+# WebKit (Safari's engine), whenever the site's files or the test change.
+# WebKit here is Safari's engine built for Linux: it catches JavaScript,
+# shader and WebGL differences, but it is not an iPhone's GPU.
+# Screenshots from each engine are kept as artifacts for a human look.
+name: Browsers
+
+on:
+  push:
+    paths: ['public/**', 'test/browsers.test.js', '.github/workflows/browsers.yml']
+  workflow_dispatch:
+
+jobs:
+  engine:
+    name: ${{ matrix.engine }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, firefox, webkit]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install Playwright ${{ matrix.engine }}
+        run: |
+          npm install --no-save playwright@^1.49.0
+          npx playwright install --with-deps ${{ matrix.engine }}
+      - name: Game draws in ${{ matrix.engine }}
+        env:
+          BROWSERS_REQUIRED: '1'
+        run: node test/browsers.test.js ${{ matrix.engine }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshots-${{ matrix.engine }}
+          path: test-artifacts/
+          if-no-files-found: ignore
