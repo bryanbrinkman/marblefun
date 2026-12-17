@@ -346,8 +346,15 @@ class Scheduler {
       this.t.advance(); // sets champion if final complete
       if (this.t.isComplete()) {
         this.db.setChampion(this.tournamentId, this.t.champion);
+        // Informational only: when the champion was declared and when the
+        // next tournament is due, so viewers can fit their celebration into
+        // the intermission. Nothing here sets or moves the schedule.
+        this.completedAt = this.now();
+        this.nextAt = this.cfg.onTournamentComplete ? this.completedAt + this.cfg.intermissionMs : null;
         this.broadcast({
           type: 'tournament_complete',
+          completedAt: this.completedAt,
+          nextAt: this.nextAt,
           champion: { id: this.t.champion, name: this.t.marbleName(this.t.champion) },
           // Reveal: sha256(masterSeed ‖ commitSalt) must equal the `commit`
           // published in every prior snapshot — proof the master seed was
@@ -638,7 +645,10 @@ class Scheduler {
   _reveal(race, order) {
     this.t.applyResult(race, order);
     race.status = 'done';
-    this.db.saveResult(race.dbId, order, this.now());
+    // When the result went out — information for viewers (a screen that joins
+    // after the final can tell how far into the ceremony everyone else is).
+    race.revealedAt = this.now();
+    this.db.saveResult(race.dbId, order, race.revealedAt);
     this.current = { raceKey: race.key, phase: 'revealed', scheduledStart: race.scheduledStart };
     this.lastProgressAt = this.now();
     const w = race.result[0];
@@ -687,6 +697,7 @@ class Scheduler {
       roster: race.roster,
       result: race.result || null,
     };
+    if (race.revealedAt) view.revealedAt = race.revealedAt;
     if (status === 'announced' || status === 'starting' || status === 'running' || status === 'done' || done) {
       view.trackSeed = race.trackSeed;
       view.trackAttempt = race.trackAttempt || 0;
@@ -753,6 +764,8 @@ class Scheduler {
         commit: this.commit,
         ...this.seedReveal(),
         status: this.t.isComplete() ? 'complete' : 'running',
+        completedAt: this.completedAt || null,
+        nextAt: this.nextAt || null,
         champion: this.t.champion
           ? { id: this.t.champion, name: this.t.marbleName(this.t.champion) }
           : null,

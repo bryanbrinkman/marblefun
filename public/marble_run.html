@@ -5118,6 +5118,69 @@ function _brightenSkinMaterial(mat) {
   mat.needsUpdate = true;
 }
 
+// A skin model, cloned from its cached template and fitted to the marble's
+// sphere, on a wrapper group ready to be added to a marble-sized mesh. Shared
+// by the racing marbles and the presentation stage (same art, same fit).
+function _buildSkinModel(template) {
+  if (!template) return null;
+  const model = template.clone(true);
+  // Condition the GLB's materials so the marble stays bright at any
+  // distance (metallic skins otherwise read as black balls when small).
+  model.traverse((n) => {
+    if (!n.isMesh || !n.material) return;
+    const mats = Array.isArray(n.material) ? n.material : [n.material];
+    // Clone so we don't mutate the shared cached template's materials.
+    const conditioned = mats.map((mm) => {
+      const c = mm.clone();
+      _brightenSkinMaterial(c);
+      return c;
+    });
+    n.material = Array.isArray(n.material) ? conditioned : conditioned[0];
+  });
+  // EXACT vertex bounds of the model as authored (its own transforms
+  // included). Box3.setFromObject transforms per-node local AABBs
+  // (conservative), so any rotation inside the GLB inflates the box and
+  // the fit comes out small and lopsided. Skins are low-poly by
+  // convention; walking the actual vertices once at apply time is cheap.
+  model.updateMatrixWorld(true);
+  const box = new THREE.Box3();
+  const v = new THREE.Vector3();
+  model.traverse((n) => {
+    if (!n.isMesh || !n.geometry || !n.geometry.attributes || !n.geometry.attributes.position) return;
+    const pos = n.geometry.attributes.position;
+    for (let i = 0; i < pos.count; i++) {
+      v.fromBufferAttribute(pos, i).applyMatrix4(n.matrixWorld);
+      box.expandByPoint(v);
+    }
+  });
+  if (box.isEmpty()) return null;
+  // Concentric translucent shells share one centre, so distance sorting
+  // can't order them — draw small to large explicitly (inner layers
+  // first, the outer glass last) or the layering flickers per frame.
+  const shells = [];
+  const ws = new THREE.Vector3();
+  model.traverse((n) => {
+    if (n.isMesh) shells.push({ n, s: n.getWorldScale(ws).length() });
+  });
+  shells.sort((a, b) => a.s - b.s).forEach((x, i) => { x.n.renderOrder = 10 + i; });
+  const size = new THREE.Vector3();
+  box.getSize(size);
+  // Fit PER-AXIS on a wrapper group (whose axes match the space the box
+  // was measured in, so the correction is exact even if the model's root
+  // carries its own rotation/scale): the physics object is a true
+  // sphere, and art exported slightly oblate would otherwise race as a
+  // visibly squished oval.
+  const d = CONFIG.marbleRadius * 2;
+  const kx = d / (size.x || 1), ky = d / (size.y || 1), kz = d / (size.z || 1);
+  const center = new THREE.Vector3();
+  box.getCenter(center);
+  const wrapper = new THREE.Group();
+  wrapper.add(model);
+  wrapper.scale.set(kx, ky, kz);
+  wrapper.position.set(-center.x * kx, -center.y * ky, -center.z * kz);
+  return wrapper;
+}
+
 function applyMarbleSkin(m) {
   if (!_marbleSkins || !m || !m.mesh) return;
   const skin = _marbleSkins[m.name];
@@ -5144,61 +5207,8 @@ function applyMarbleSkin(m) {
       // squished oval on every marble wearing it.
       const place = (template) => {
         if (!m.mesh || !template) return;
-        const model = template.clone(true);
-        // Condition the GLB's materials so the marble stays bright at any
-        // distance (metallic skins otherwise read as black balls when small).
-        model.traverse((n) => {
-          if (!n.isMesh || !n.material) return;
-          const mats = Array.isArray(n.material) ? n.material : [n.material];
-          // Clone so we don't mutate the shared cached template's materials.
-          const conditioned = mats.map((mm) => {
-            const c = mm.clone();
-            _brightenSkinMaterial(c);
-            return c;
-          });
-          n.material = Array.isArray(n.material) ? conditioned : conditioned[0];
-        });
-        // EXACT vertex bounds of the model as authored (its own transforms
-        // included). Box3.setFromObject transforms per-node local AABBs
-        // (conservative), so any rotation inside the GLB inflates the box and
-        // the fit comes out small and lopsided. Skins are low-poly by
-        // convention; walking the actual vertices once at apply time is cheap.
-        model.updateMatrixWorld(true);
-        const box = new THREE.Box3();
-        const v = new THREE.Vector3();
-        model.traverse((n) => {
-          if (!n.isMesh || !n.geometry || !n.geometry.attributes || !n.geometry.attributes.position) return;
-          const pos = n.geometry.attributes.position;
-          for (let i = 0; i < pos.count; i++) {
-            v.fromBufferAttribute(pos, i).applyMatrix4(n.matrixWorld);
-            box.expandByPoint(v);
-          }
-        });
-        if (box.isEmpty()) return;
-        // Concentric translucent shells share one centre, so distance sorting
-        // can't order them — draw small to large explicitly (inner layers
-        // first, the outer glass last) or the layering flickers per frame.
-        const shells = [];
-        const ws = new THREE.Vector3();
-        model.traverse((n) => {
-          if (n.isMesh) shells.push({ n, s: n.getWorldScale(ws).length() });
-        });
-        shells.sort((a, b) => a.s - b.s).forEach((x, i) => { x.n.renderOrder = 10 + i; });
-        const size = new THREE.Vector3();
-        box.getSize(size);
-        // Fit PER-AXIS on a wrapper group (whose axes match the space the box
-        // was measured in, so the correction is exact even if the model's root
-        // carries its own rotation/scale): the physics object is a true
-        // sphere, and art exported slightly oblate would otherwise race as a
-        // visibly squished oval.
-        const d = CONFIG.marbleRadius * 2;
-        const kx = d / (size.x || 1), ky = d / (size.y || 1), kz = d / (size.z || 1);
-        const center = new THREE.Vector3();
-        box.getCenter(center);
-        const wrapper = new THREE.Group();
-        wrapper.add(model);
-        wrapper.scale.set(kx, ky, kz);
-        wrapper.position.set(-center.x * kx, -center.y * ky, -center.z * kz);
+        const wrapper = _buildSkinModel(template);
+        if (!wrapper) return;
         // The skin map may have changed while this model was in flight — only
         // dress the marble if this is still its skin, and never stack two.
         if (!_marbleSkins || _marbleSkins[m.name] !== skin) return;
@@ -5301,6 +5311,7 @@ function _loadGlb(url) {
 function _evictGlbExcept(keep) {
   const keepSet = new Set(keep || []);
   if (typeof marbles !== 'undefined' && marbles) for (const m of marbles) if (m.skinUrl) keepSet.add(m.skinUrl);
+  for (const u of _showSkinUrls()) keepSet.add(u); // …or by one on the presentation stage
   for (const url of Object.keys(_glbCache)) {
     if (keepSet.has(url)) continue;
     const template = _glbCache[url];
@@ -8513,6 +8524,36 @@ window.marbleAPI = {
   getSettings() {
     return { sound: !!_soundEnabled, lowQ: !!_lowQ, tiltShift: !!_tiltShiftOn };
   },
+  // ---- presentation stage (victory celebrations) --------------------------
+  // A scene of its own, apart from the course and the simulation (see
+  // PRESENTATION STAGE). The host passes plain data:
+  //   start('ceremony',  { podium: [{ rank, color, skin: { img | glb } }, …],
+  //                        palette: ['#rrggbb', …], mine, t, speed })
+  //   start('spotlight', { marble: { color, skin }, rect: { x, y, w, h }, mine, still })
+  // `t` is where on the ceremony clock to begin (a late screen joins
+  // mid-sequence), `rect` the spotlight's place on the page in CSS pixels.
+  // stop() releases everything the show created. Cosmetic only.
+  present: {
+    can: () => _showCan(),
+    start: (kind, opts) => _showStart(kind, opts),
+    stop: () => _showStop(),
+    active: () => SHOW.kind,
+    time: () => (SHOW.kind ? SHOW.t : null),
+    setRect(r) { if (SHOW.kind === 'spotlight') SHOW.rect = r || null; },
+    // 'thunk' | 'tap' | 'chime' | 'fanfareShort' | 'fanfare' | 'confetti' | 'crown'.
+    // Silent unless the viewer has sound switched on.
+    sfx: (name, o) => _showSfx(name, o),
+    cues: () => ({ ...SHOW_CUES }),
+    // What the show holds right now, and what the renderer holds in all — for
+    // checking that a finished show gives everything back.
+    stats: () => ({
+      kind: SHOW.kind,
+      owned: SHOW.owned.length,
+      particles: SHOW.n && SHOW.n.confetti ? SHOW.n.confetti.count : 0,
+      geometries: renderer.info ? renderer.info.memory.geometries : null,
+      textures: renderer.info ? renderer.info.memory.textures : null,
+    }),
+  },
   // Lens blur (tilt-shift) on/off — the viewer's settings menu drives this.
   setTiltShift(on) {
     setTiltShift(on);
@@ -8686,6 +8727,8 @@ window.marbleAPI = {
   // catchUpSec > 0 fast-forwards to the current live moment (for mid-race joins).
   startRace(raceSeed, catchUpSec = 0) {
     if (STATE.raceStarted && !finishOrder.length) return false;  // race in progress
+    // A race takes the stage back from a ceremony, whatever the host forgot.
+    if (SHOW.kind === 'ceremony') _showStop();
     if (startBtn.classList.contains('rerace') || finishOrder.length) {
       // Post-race state: reuse the reset path, but with our seed.
       finishOrder.length = 0;
@@ -8928,7 +8971,7 @@ function _disposeLens() {
   _lens.blurMat.dispose(); _lens.outMat.dispose(); _lens.tri.dispose();
   _lens = null;
 }
-function renderWithLens(cam) {
+function renderWithLens(cam, sc = scene, focusAt = null) {
   try {
     renderer.getDrawingBufferSize(_lensSize);
     const w = _lensSize.x, h = _lensSize.y;
@@ -8943,7 +8986,7 @@ function renderWithLens(cam) {
     // pack soft), otherwise the point the camera looks at.
     const following = STATE.actionCam || STATE.chaseCam || STATE.reverseCam || STATE.tracksideCam || STATE.closeCam || STATE.topCam;
     const subject = following && STATE.raceStarted ? _camSubject() : null;
-    const at = subject ? subject.pos : cameraTarget;
+    const at = focusAt || (subject ? subject.pos : cameraTarget);
     const want = (at.x - cam.position.x) * _lensV.x + (at.y - cam.position.y) * _lensV.y + (at.z - cam.position.z) * _lensV.z;
     // Pull focus over a few frames rather than snapping (leader changes, cuts).
     const now = performance.now();
@@ -8961,7 +9004,7 @@ function renderWithLens(cam) {
     L.blurMat.uniforms.uPx.value.set(1 / w, 1 / h);
     L.blurMat.uniforms.uLod.value = Math.min(3, Math.max(0, Math.log2(L.maxR.value * 0.3)));
     renderer.setRenderTarget(L.sceneRT);
-    renderer.render(scene, cam);
+    renderer.render(sc, cam);
     if (!L.checked) {
       // One-off: a driver that accepts the target but can't complete it would
       // paint black for ever — find out now and fall back to the plain path.
@@ -8978,7 +9021,7 @@ function renderWithLens(cam) {
     _lensBroken = true;
     _disposeLens();
     renderer.setRenderTarget(null);
-    renderer.render(scene, cam);
+    renderer.render(sc, cam);
   }
 }
 
@@ -10725,6 +10768,838 @@ function _cameraMoved() {
   _camSizeSeen = window.innerWidth * 100000 + window.innerHeight;
   return moved;
 }
+// =========================================================
+// PRESENTATION STAGE — victory celebrations in a scene of their own
+// =========================================================
+// Everything here lives in its own THREE.Scene, with its own camera, lights
+// and clock. It reads nothing from the race (no marble, no physics state, no
+// seeded random stream) and the race reads nothing from it: the host hands in
+// plain data — which artwork, which colours, where on its clock to begin —
+// and gets pictures back. While a ceremony has the stage the course simply
+// is not drawn; the simulation underneath carries on exactly as it would.
+//
+//   ceremony  — the championship podium: three beveled wooden platforms on a
+//               tabletop, the top three arriving, a trophy, a crown, confetti
+//               and a slow orbit. Every pose is a function of the ceremony
+//               clock, so a screen that joins late lands mid-sequence.
+//   spotlight — one large, slowly turning marble on a small stand, drawn into
+//               a rectangle the host places (the semifinal winner's card).
+//
+// Everything created for a show is released when it ends (_showStop).
+const SHOW = {
+  kind: null, scene: null, cam: null, opts: null, token: 0,
+  t: 0, t0: 0, startedAt: 0, speed: 1, prevT: 0,
+  owned: [], skinModels: [], skinUrls: new Set(), n: null, rect: null,
+  focus: new THREE.Vector3(), target: new THREE.Vector3(),
+};
+const _shC01 = (x) => Math.max(0, Math.min(1, x));
+const _shSeg = (t, a, b) => _shC01((t - a) / (b - a));
+const _shSmooth = (x) => x * x * (3 - 2 * x);
+const _shOutCubic = (x) => 1 - Math.pow(1 - x, 3);
+const _shOutBack = (x) => 1 + 2.70158 * Math.pow(x - 1, 3) + 1.70158 * Math.pow(x - 1, 2);
+function _shBounce(x) {
+  const n1 = 7.5625, d1 = 2.75;
+  if (x < 1 / d1) return n1 * x * x;
+  if (x < 2 / d1) return n1 * (x -= 1.5 / d1) * x + 0.75;
+  if (x < 2.5 / d1) return n1 * (x -= 2.25 / d1) * x + 0.9375;
+  return n1 * (x -= 2.625 / d1) * x + 0.984375;
+}
+// Repeatable per-particle variety without touching any random stream.
+function _shHash(i, k) {
+  let h = Math.imul((i + 1) * 374761393 + (k + 1) * 668265263, 0x85ebca6b);
+  h ^= h >>> 13; h = Math.imul(h, 0xc2b2ae35); h ^= h >>> 16;
+  return (h >>> 0) / 4294967296;
+}
+const SHOW_CUES = { scene: 0.7, reveal: 1.2, third: 2.0, second: 3.0, first: 4.0, trophy: 5.0, confetti: 5.25, crown: 5.7, confetti2: 6.9, card: 9.0, end: 15.0 };
+// Proportions follow the marble (radius 0.22), like the finish-line podium.
+const SHOW_POD = { w: 1.12, d: 1.06, hs: [1.02, 0.7, 0.48], xs: [0, -1.19, 1.19], capH: 0.06, plinthW: 3.9, plinthD: 1.62, plinthH: 0.2, paints: [0xf2a830, 0x2e8fcf, 0xe04632] };
+
+function _showOwn(x) { SHOW.owned.push(x); return x; }
+function _showSkinUrls() { return SHOW.kind ? [...SHOW.skinUrls] : []; }
+function _showCan() { return !SIM_ONLY && !window.__headlessNoGL && !!(renderer && renderer.render); }
+
+// A box with eased edges and corners — a sanded toy block rather than a crate.
+function _showBlockGeo(w, h, d, bevel) {
+  const b = Math.min(bevel, w / 4, h / 4, d / 4);
+  const hw = w / 2 - b, hd = d / 2 - b, r = Math.min(0.05, hw, hd);
+  const s = new THREE.Shape();
+  s.moveTo(-hw + r, -hd); s.lineTo(hw - r, -hd); s.quadraticCurveTo(hw, -hd, hw, -hd + r);
+  s.lineTo(hw, hd - r); s.quadraticCurveTo(hw, hd, hw - r, hd);
+  s.lineTo(-hw + r, hd); s.quadraticCurveTo(-hw, hd, -hw, hd - r);
+  s.lineTo(-hw, -hd + r); s.quadraticCurveTo(-hw, -hd, -hw + r, -hd);
+  const g = new THREE.ExtrudeGeometry(s, { depth: h - 2 * b, bevelEnabled: true, bevelThickness: b, bevelSize: b, bevelSegments: _lowQ ? 1 : 3, curveSegments: 6 });
+  g.rotateX(-Math.PI / 2); // extrude upward
+  g.translate(0, b, 0);    // sits on y = 0
+  return _showOwn(g);
+}
+function _showWood(colorHex, repeat, roughness) {
+  const tex = texturedClone(woodBlockTexture, repeat, repeat); // pooled: shared, never disposed here
+  tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+  return _showOwn(makeWoodMaterial(colorHex, { roughness: roughness == null ? 0.62 : roughness, map: tex }));
+}
+function _showMetal(hue) {
+  const env = _richLook() ? _skinEnvMap() : null;
+  const mat = new THREE.MeshStandardMaterial({ color: hue, metalness: env ? 1 : 0.15, roughness: env ? 0.28 : 0.4, emissive: hue, emissiveIntensity: env ? 0 : 0.12 });
+  if (env) { mat.envMap = env; mat.envMapIntensity = 1.1; }
+  return _showOwn(mat);
+}
+function _showDiscTexture(stops) {
+  const c = document.createElement('canvas');
+  c.width = 64; c.height = 64;
+  const g = c.getContext('2d');
+  const grad = g.createRadialGradient(32, 32, 1, 32, 32, 31);
+  for (const [at, col] of stops) grad.addColorStop(at, col);
+  g.fillStyle = grad; g.fillRect(0, 0, 64, 64);
+  return _showOwn(new THREE.CanvasTexture(c));
+}
+// A soft dark patch where something rests on something else (shadow maps are
+// not used on this stage: the same grounding on every device).
+function _showContact(tex, w, d, opacity) {
+  const geo = _showOwn(new THREE.PlaneGeometry(w, d));
+  geo.rotateX(-Math.PI / 2);
+  const m = new THREE.Mesh(geo, _showOwn(new THREE.MeshBasicMaterial({ map: tex, transparent: true, opacity, depthWrite: false, toneMapped: false })));
+  m.renderOrder = 2;
+  return m;
+}
+// A hand-painted numeral on a paint-coloured disc.
+function _showNumeral(rank, paintHex) {
+  const c = document.createElement('canvas');
+  c.width = 256; c.height = 256;
+  const g = c.getContext('2d');
+  const paint = '#' + new THREE.Color(paintHex).getHexString();
+  g.fillStyle = paint;
+  g.beginPath(); g.arc(128, 128, 112, 0, Math.PI * 2); g.fill();
+  // Brush marks: a few faint strokes so the disc is paint, not print.
+  g.save();
+  g.beginPath(); g.arc(128, 128, 112, 0, Math.PI * 2); g.clip();
+  for (let i = 0; i < 26; i++) {
+    g.strokeStyle = _shHash(i, rank) < 0.5 ? 'rgba(255,255,255,0.07)' : 'rgba(0,0,0,0.06)';
+    g.lineWidth = 3 + _shHash(i, rank + 9) * 7;
+    const y = 20 + _shHash(i, rank + 3) * 216;
+    g.beginPath(); g.moveTo(10, y); g.bezierCurveTo(90, y + 6 * (_shHash(i, 5) - 0.5), 170, y - 6 * (_shHash(i, 6) - 0.5), 246, y + 3); g.stroke();
+  }
+  g.restore();
+  g.strokeStyle = 'rgba(58,40,23,0.85)'; g.lineWidth = 7;
+  g.beginPath(); g.arc(128, 128, 108, 0, Math.PI * 2); g.stroke();
+  g.font = '900 170px Georgia, "Times New Roman", serif';
+  g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.fillStyle = 'rgba(58,40,23,0.55)'; g.fillText(String(rank), 133, 141);
+  g.fillStyle = '#fbefd2'; g.fillText(String(rank), 128, 136);
+  const tex = _showOwn(new THREE.CanvasTexture(c));
+  tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+  return tex;
+}
+
+// A marble for the stage, dressed exactly as the racing ones are: the same
+// sphere and coat, the same artwork fitted by the same code.
+function _showMarble(def) {
+  const R = CONFIG.marbleRadius;
+  const color = new THREE.Color(def && def.color ? def.color : '#d9b25a');
+  const geo = _showOwn(new THREE.SphereGeometry(R, 32, 24));
+  const mat = _showOwn(new THREE.MeshStandardMaterial({ color, roughness: 0.35, metalness: 0.05, emissive: color, emissiveIntensity: 0.05 }));
+  const mesh = new THREE.Mesh(geo, mat);
+  let shell = null;
+  const coat = _glassCoatMaterial(); // shared with the racing marbles
+  if (coat) {
+    shell = new THREE.Mesh(geo, coat);
+    shell.scale.setScalar(1.012);
+    shell.renderOrder = 12;
+    mesh.add(shell);
+  }
+  const holder = new THREE.Group(); // rolls and travels; the mesh inside keeps the art's facing
+  holder.add(mesh);
+  const skin = def && def.skin;
+  const token = SHOW.token;
+  const wrapImage = () => {
+    if (!skin || !skin.img) return;
+    _texLoader = _texLoader || new THREE.TextureLoader();
+    _texLoader.setCrossOrigin('anonymous');
+    _texLoader.load(skin.img, (tex) => {
+      if (SHOW.token !== token) { tex.dispose(); return; }
+      _showOwn(tex);
+      mat.map = tex;
+      mat.color.set(0xd0d0d0);
+      _brightenSkinMaterial(mat);
+      mat.emissiveIntensity = 0.1; // the stage is brightly lit: the racing marbles' self-glow would wash the artwork out here
+      mesh.rotation.y = -Math.PI / 2; // the middle of the picture toward the camera
+    });
+  };
+  try {
+    if (skin && skin.glb) {
+      SHOW.skinUrls.add(skin.glb); // keeps the cached model while it is on stage
+      _loadGlb(skin.glb).then((template) => {
+        if (SHOW.token !== token) return;
+        const wrapper = _buildSkinModel(template);
+        if (!wrapper) return wrapImage();
+        mat.visible = false;
+        if (shell) shell.visible = false;
+        mesh.add(wrapper);
+        SHOW.skinModels.push(wrapper);
+      }).catch(wrapImage);
+    } else wrapImage();
+  } catch (e) { /* a plain coloured marble still takes its place */ }
+  return holder;
+}
+
+// The room: a dark, warm backdrop with soft out-of-focus lights, so the
+// stage has depth behind it for the lens to work with.
+function _showRoom(sc, bokehCount) {
+  const geo = _showOwn(new THREE.SphereGeometry(40, 24, 16));
+  const pos = geo.attributes.position;
+  const col = new Float32Array(pos.count * 3);
+  const low = new THREE.Color(0x140d09), mid = new THREE.Color(0x5a3118), high = new THREE.Color(0x0e0a08), c = new THREE.Color();
+  for (let i = 0; i < pos.count; i++) {
+    const y = pos.getY(i) / 40;
+    // The camera looks down at the table, so the part of the room it sees
+    // behind it is below the horizon: the warm band sits there.
+    if (y < -0.4) c.copy(low).lerp(mid, _shSmooth(_shC01((y + 0.62) / 0.22)));
+    else c.copy(mid).lerp(high, _shSmooth(_shC01((y + 0.4) / 0.26)));
+    col[i * 3] = c.r; col[i * 3 + 1] = c.g; col[i * 3 + 2] = c.b;
+  }
+  geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  const dome = new THREE.Mesh(geo, _showOwn(new THREE.MeshBasicMaterial({ side: THREE.BackSide, vertexColors: true, toneMapped: false, fog: false })));
+  sc.add(dome);
+  const tex = _showDiscTexture([[0, 'rgba(255,255,255,0.9)'], [0.35, 'rgba(255,255,255,0.55)'], [0.7, 'rgba(255,255,255,0.12)'], [1, 'rgba(255,255,255,0)']]);
+  const tints = [0xffc46b, 0xff9d4d, 0xffe2a8, 0xf27a5e, 0xffd27a];
+  const bokeh = [];
+  for (let i = 0; i < bokehCount; i++) {
+    const mat = _showOwn(new THREE.SpriteMaterial({ map: tex, color: tints[i % tints.length], transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false }));
+    const s = new THREE.Sprite(mat);
+    // Placed by where they should appear for a camera looking down at about
+    // 21°: across the frame, above the table's far edge, well behind it.
+    const u = (_shHash(i, 1) - 0.5) * 13, v = 0.9 + _shHash(i, 3) * 2.3, d = 8 + _shHash(i, 2) * 12;
+    s.position.set(u, 0.7 + v * 0.934 - d * 0.358, -v * 0.358 - d * 0.934);
+    const k = 0.5 + _shHash(i, 4) * 1.1;
+    s.scale.set(k, k, 1);
+    s.userData = { base: 0.1 + _shHash(i, 5) * 0.22, ph: _shHash(i, 6) * 6.28, y: s.position.y };
+    sc.add(s);
+    bokeh.push(s);
+  }
+  return { dome, bokeh, discTex: tex };
+}
+function _showLights(sc) {
+  const amb = new THREE.AmbientLight(0xffe6c4, 0.2 * LIGHT_UNITS);
+  const key = new THREE.DirectionalLight(0xffe9c2, 0.8 * LIGHT_UNITS);
+  key.position.set(6, 10, 9);
+  const rim = new THREE.DirectionalLight(0xffb070, 0.5 * LIGHT_UNITS);
+  rim.position.set(-7, 5, -8);
+  const fillL = new THREE.DirectionalLight(0xbcd0ff, 0.16 * LIGHT_UNITS);
+  fillL.position.set(-8, 4, 6);
+  const glow = new THREE.PointLight(0xffb45a, 0, 11, 2); // a pool of warm light on the podium, fuller from the trophy on
+  glow.position.set(0, 2.9, 1.9);
+  sc.add(amb, key, rim, fillL, glow);
+  const env = _richLook() ? _skinEnvMap() : null;
+  sc.environment = env;
+  sc.environmentIntensity = 0.3;
+  return { amb, key, rim, fillL, glow, base: { amb: amb.intensity * (env ? 0.6 : 1.15), key: key.intensity, rim: rim.intensity, fillL: fillL.intensity } };
+}
+
+function _showBuildCeremony(opts) {
+  const S = SHOW, sc = S.scene, R = CONFIG.marbleRadius, P = SHOW_POD;
+  const n = (S.n = { plat: [], marble: [], mshadow: [], seatY: [] });
+  n.room = _showRoom(sc, _lowQ ? 6 : _midQ ? 10 : 16);
+  n.lights = _showLights(sc);
+  const shadowTex = _podiumShadowTexture(); // shared with the finish-line podium
+  // Tabletop: one broad walnut board, alone in the dark of the room. The wood
+  // grain is not a repeating pattern, so the board shows a single stretch of it.
+  const grain = _showOwn(woodBlockTexture.clone());
+  grain.wrapS = grain.wrapT = THREE.RepeatWrapping;
+  grain.repeat.set(0.94, 0.94);
+  grain.offset.set(0.03, 0.03);
+  grain.anisotropy = renderer.capabilities.getMaxAnisotropy();
+  grain.needsUpdate = true;
+  const table = new THREE.Mesh(_showOwn(new THREE.CylinderGeometry(4.75, 4.86, 0.28, 72)), _showOwn(makeWoodMaterial(0x6f4a32, { roughness: 0.5, map: grain })));
+  table.position.y = -0.14;
+  sc.add(table);
+  const lip = new THREE.Mesh(_showOwn(new THREE.TorusGeometry(4.77, 0.035, 8, 96)), _showOwn(new THREE.MeshStandardMaterial({ color: WOOD_COLORS.trim, roughness: 0.6 })));
+  lip.rotation.x = Math.PI / 2;
+  lip.position.y = -0.005;
+  sc.add(lip);
+
+  // Plinth the three platforms stand on.
+  n.plinth = new THREE.Group();
+  const plinth = new THREE.Mesh(_showBlockGeo(P.plinthW, P.plinthH, P.plinthD, 0.045), _showWood(0x4a2e1c, 0.24, 0.55));
+  n.plinth.add(plinth);
+  n.plinthShadow = _showContact(shadowTex, P.plinthW + 1.7, P.plinthD + 1.5, 0.85);
+  n.plinthShadow.position.y = 0.006;
+  sc.add(n.plinthShadow);
+  sc.add(n.plinth);
+
+  const brass = _showMetal(0xc9952a);
+  const ringGeo = _showOwn(new THREE.TorusGeometry(0.185, 0.026, 10, 40));
+  ringGeo.rotateX(Math.PI / 2);
+  const maple = _showWood(WOOD_COLORS.light, 0.42, 0.6);
+  for (let i = 0; i < 3; i++) {
+    const h = P.hs[i];
+    const g = new THREE.Group();
+    g.position.set(P.xs[i], P.plinthH, 0);
+    const body = new THREE.Mesh(_showBlockGeo(P.w, h, P.d, 0.05), maple);
+    g.add(body);
+    // A painted cap, a brass seat for the marble and its shadow.
+    const cap = new THREE.Mesh(_showBlockGeo(P.w + 0.05, P.capH, P.d + 0.05, 0.022), _showOwn(new THREE.MeshStandardMaterial({ color: P.paints[i], roughness: 0.42 })));
+    cap.position.y = h;
+    g.add(cap);
+    const ring = new THREE.Mesh(ringGeo, brass);
+    ring.position.y = h + P.capH + 0.018;
+    g.add(ring);
+    const ms = _showContact(shadowTex, 0.66, 0.66, 0);
+    ms.position.y = h + P.capH + 0.004;
+    g.add(ms);
+    n.mshadow[i] = ms;
+    // The painted number on the front face.
+    const size = Math.min(0.56, h - 0.1);
+    const label = new THREE.Mesh(_showOwn(new THREE.PlaneGeometry(size, size)), _showOwn(new THREE.MeshStandardMaterial({ map: _showNumeral(i + 1, P.paints[i]), transparent: true, roughness: 0.5, polygonOffset: true, polygonOffsetFactor: -2 })));
+    label.position.set(0, h / 2 + 0.01, P.d / 2 + 0.004);
+    g.add(label);
+    sc.add(g);
+    n.plat[i] = g;
+    n.seatY[i] = P.plinthH + h + P.capH + R - 0.012;
+  }
+
+  // The top three (by finishing order), each with a shadow that travels with it.
+  const pod = opts.podium || [];
+  for (let i = 0; i < 3; i++) {
+    const def = pod.find((p) => p && p.rank === i + 1) || null;
+    if (!def) { n.marble[i] = null; continue; }
+    const m = _showMarble(def);
+    m.visible = false;
+    sc.add(m);
+    n.marble[i] = m;
+  }
+  n.roll = [];
+  for (let i = 0; i < 3; i++) {
+    const s = _showContact(shadowTex, 0.6, 0.6, 0);
+    s.visible = false;
+    sc.add(s);
+    n.roll[i] = s;
+  }
+
+  // Trophy: a turned brass cup on a small wooden foot.
+  const gold = _showMetal(0xd9a520);
+  const tr = (n.trophy = new THREE.Group());
+  const part = (geo, mat, y) => { const m = new THREE.Mesh(_showOwn(geo), mat); m.position.y = y; tr.add(m); return m; };
+  part(new THREE.CylinderGeometry(0.19, 0.215, 0.09, 32), _showWood(WOOD_COLORS.veryDark, 0.5, 0.5), 0.045);
+  part(new THREE.CylinderGeometry(0.115, 0.15, 0.035, 32), gold, 0.108);
+  part(new THREE.CylinderGeometry(0.03, 0.05, 0.15, 20), gold, 0.2);
+  part(new THREE.SphereGeometry(0.052, 20, 14), gold, 0.275);
+  const cupMat = _showOwn(gold.clone());
+  cupMat.side = THREE.DoubleSide;
+  part(new THREE.CylinderGeometry(0.175, 0.062, 0.25, 36, 1, true), cupMat, 0.42);
+  part(new THREE.CylinderGeometry(0.062, 0.05, 0.03, 24), gold, 0.3);
+  const rimT = part(new THREE.TorusGeometry(0.176, 0.014, 8, 40), gold, 0.545);
+  rimT.rotation.x = Math.PI / 2;
+  for (const sx of [-1, 1]) {
+    const hd = part(new THREE.TorusGeometry(0.075, 0.014, 8, 20, Math.PI), gold, 0.43);
+    hd.position.x = sx * 0.165;
+    hd.rotation.z = sx * -Math.PI / 2;
+  }
+  n.glint = new THREE.Sprite(_showOwn(new THREE.SpriteMaterial({ map: n.room.discTex, color: 0xfff1c2, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, depthTest: false, toneMapped: false })));
+  n.glint.position.set(0.09, 0.56, 0.12);
+  tr.add(n.glint);
+  tr.position.set(0, 0, 1.56);
+  tr.visible = false;
+  n.trophyShadow = _showContact(shadowTex, 0.72, 0.72, 0);
+  n.trophyShadow.position.set(0, 0.007, 1.56);
+  sc.add(n.trophyShadow);
+  sc.add(tr);
+
+  // Crown: a band, five points and their jewels.
+  const cr = (n.crown = new THREE.Group());
+  const band = new THREE.Mesh(_showOwn(new THREE.CylinderGeometry(0.15, 0.14, 0.07, 32, 1, true)), cupMat);
+  band.position.y = 0.035;
+  cr.add(band);
+  for (const y of [0.004, 0.07]) {
+    const hoop = new THREE.Mesh(_showOwn(new THREE.TorusGeometry(y ? 0.15 : 0.14, 0.012, 8, 36)), gold);
+    hoop.rotation.x = Math.PI / 2;
+    hoop.position.y = y;
+    cr.add(hoop);
+  }
+  const spikeGeo = _showOwn(new THREE.ConeGeometry(0.04, 0.11, 12));
+  const jewelGeo = _showOwn(new THREE.SphereGeometry(0.02, 10, 8));
+  const champ = pod.find((p) => p && p.rank === 1);
+  const jewel = _showOwn(new THREE.MeshStandardMaterial({ color: (opts.palette && opts.palette[0]) || (champ && champ.color) || '#e04632', roughness: 0.25, metalness: 0.1, emissive: (opts.palette && opts.palette[0]) || (champ && champ.color) || '#e04632', emissiveIntensity: 0.35 }));
+  for (let i = 0; i < 5; i++) {
+    const a = (i / 5) * Math.PI * 2;
+    const sp = new THREE.Mesh(spikeGeo, gold);
+    sp.position.set(Math.cos(a) * 0.145, 0.125, Math.sin(a) * 0.145);
+    cr.add(sp);
+    const jw = new THREE.Mesh(jewelGeo, jewel);
+    jw.position.set(Math.cos(a) * 0.148, 0.19, Math.sin(a) * 0.148);
+    cr.add(jw);
+  }
+  cr.visible = false;
+  sc.add(cr);
+  n.crownRest = n.seatY[0] + Math.sqrt(Math.max(0, R * R - 0.14 * 0.14)) - 0.012;
+
+  // Confetti: one instanced mesh, every piece placed from the clock alone.
+  const waves = opts.mine ? 3 : 2;
+  const count = (_lowQ ? 70 : _midQ ? 140 : 220) + (opts.mine ? (_lowQ ? 20 : 60) : 0);
+  const cg = _showOwn(new THREE.PlaneGeometry(0.15, 0.095));
+  const cm = _showOwn(new THREE.MeshStandardMaterial({ side: THREE.DoubleSide, roughness: 0.7, metalness: 0 }));
+  const conf = (n.confetti = new THREE.InstancedMesh(cg, cm, count));
+  conf.frustumCulled = false;
+  const pal = ((opts.palette && opts.palette.length ? opts.palette : ['#ffcf5c', '#e04632', '#2e8fcf', '#4caf3a', '#ffffff'])).map((c) => new THREE.Color(c));
+  const gold3 = new THREE.Color(0xffd257);
+  for (let i = 0; i < count; i++) {
+    const wave = i % waves;
+    conf.setColorAt(i, wave === 2 ? gold3 : pal[Math.floor(_shHash(i, 11) * pal.length) % pal.length]);
+  }
+  if (conf.instanceColor) conf.instanceColor.needsUpdate = true;
+  n.confWaves = waves;
+  n.confTimes = [SHOW_CUES.confetti, SHOW_CUES.confetti2, SHOW_CUES.confetti2 + 1.25];
+  sc.add(conf);
+
+  // The favorite's own flourish: sparks circling the champion.
+  n.sparks = [];
+  if (opts.mine) {
+    for (let i = 0; i < (_lowQ ? 8 : 16); i++) {
+      const s = new THREE.Sprite(_showOwn(new THREE.SpriteMaterial({ map: n.room.discTex, color: i % 3 ? 0xffd86b : 0xffffff, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false })));
+      s.scale.set(0.09, 0.09, 1);
+      sc.add(s);
+      n.sparks.push(s);
+    }
+  }
+  S.focus.set(0, P.plinthH + P.hs[0], 0);
+}
+
+const _shM = new THREE.Matrix4(), _shQ = new THREE.Quaternion(), _shQB = new THREE.Quaternion(), _shP = new THREE.Vector3(), _shSc = new THREE.Vector3(), _shAxis = new THREE.Vector3();
+function _showPoseCeremony(t) {
+  const S = SHOW, n = S.n, C = SHOW_CUES, P = SHOW_POD, R = CONFIG.marbleRadius;
+  const mine = !!S.opts.mine;
+  // Light: almost dark for the pause, up for the reveal, warmer from the trophy on.
+  const up = 0.1 + 0.9 * _shSmooth(_shSeg(t, C.reveal - 0.1, C.reveal + 0.75));
+  const warm = _shSmooth(_shSeg(t, C.trophy - 0.25, C.trophy + 0.9));
+  const L = n.lights;
+  L.amb.intensity = L.base.amb * up;
+  L.key.intensity = L.base.key * up * (1 + 0.12 * warm);
+  L.rim.intensity = L.base.rim * up * (1 + 0.5 * warm);
+  L.fillL.intensity = L.base.fillL * up * (1 - 0.4 * warm);
+  L.glow.intensity = 15 * (0.35 * up + 0.65 * warm) * (1 + 0.05 * Math.sin(t * 2.1));
+  L.key.color.setRGB(1, 0.914 - 0.03 * warm, 0.76 - 0.1 * warm);
+  S.scene.environmentIntensity = 0.3 * up;
+  for (const b of n.room.bokeh) {
+    b.material.opacity = b.userData.base * up * (0.75 + 0.25 * Math.sin(t * 0.7 + b.userData.ph)) * (1 + 0.6 * warm);
+    b.position.y = b.userData.y + 0.12 * Math.sin(t * 0.35 + b.userData.ph);
+  }
+
+  // The podium settles onto the table: plinth first, then the three blocks.
+  const drop = (start, dur) => 3.4 * (1 - _shBounce(_shSeg(t, start, start + dur)));
+  n.plinth.visible = t >= C.reveal;
+  n.plinth.position.y = drop(C.reveal, 0.5);
+  n.plinthShadow.material.opacity = 0.85 * _shSeg(t, C.reveal + 0.1, C.reveal + 0.5);
+  const order = [2, 1, 0]; // third's block, second's, then the centre one
+  // The centre block starts sunk into the plinth and lifts the champion up.
+  const sunk = P.hs[0] - 0.12;
+  const lift = _shSmooth(_shSeg(t, C.first + 0.52, C.trophy));
+  const liftOver = 0.035 * Math.sin(_shSeg(t, C.trophy, C.trophy + 0.35) * Math.PI) * (t > C.trophy ? 1 : 0);
+  const sinkNow = sunk * (1 - lift) - liftOver;
+  for (let k = 0; k < 3; k++) {
+    const i = order[k];
+    const start = C.reveal + 0.14 + k * 0.13;
+    n.plat[i].visible = t >= start;
+    n.plat[i].position.y = P.plinthH + drop(start, 0.46) - (i === 0 ? sinkNow : 0);
+  }
+
+  // Arrivals. Third from the right, second from the left: a roll along the
+  // table, a hop onto the block, a small settle. The champion comes in from
+  // the front, hops onto the low centre block and is lifted.
+  const arrive = (i, cue, from, hopAt, landAt) => {
+    const m = n.marble[i], rs = n.roll[i];
+    if (!m) return;
+    const seatY = n.seatY[i] - (i === 0 ? sinkNow : 0);
+    const tx = P.xs[i];
+    if (t < cue) { m.visible = false; rs.visible = false; n.mshadow[i].material.opacity = 0; return; }
+    m.visible = true;
+    const turnsRoll = 3;
+    let x, y, z, spin;
+    if (t < hopAt) {
+      const u = _shOutCubic(_shSeg(t, cue, hopAt));
+      x = from.x0 + (from.x1 - from.x0) * u; z = from.z0 + (from.z1 - from.z0) * u; y = R;
+      spin = (1 - u) * turnsRoll * Math.PI * 2 + Math.PI * 2; // one more turn left for the hop
+      rs.visible = true; rs.position.set(x, 0.008, z); rs.material.opacity = 0.7;
+    } else if (t < landAt) {
+      const u = _shSeg(t, hopAt, landAt);
+      x = from.x1 + (tx - from.x1) * u; z = from.z1 + (0 - from.z1) * u;
+      y = R + (seatY - R) * u + 0.85 * 4 * u * (1 - u);
+      spin = (1 - _shSmooth(u)) * Math.PI * 2;
+      rs.visible = true; rs.position.set(x, 0.008, z); rs.material.opacity = 0.7 * (1 - u);
+    } else {
+      const tau = t - landAt;
+      x = tx; z = 0; spin = 0;
+      y = seatY + 0.07 * Math.exp(-7 * tau) * Math.abs(Math.sin(tau * 15));
+      rs.visible = false;
+    }
+    n.mshadow[i].material.opacity = 0.9 * _shSeg(t, landAt - 0.12, landAt + 0.05);
+    m.position.set(x, y, z);
+    // Roll about the axis across the direction of travel.
+    _shAxis.set(from.z1 - from.z0, 0, -(from.x1 - from.x0)).normalize();
+    m.quaternion.setFromAxisAngle(_shAxis, -spin);
+  };
+  arrive(2, C.third, { x0: 4.5, x1: 2.32, z0: 0.35, z1: 0.2 }, C.third + 0.52, C.third + 0.92);
+  arrive(1, C.second, { x0: -4.5, x1: -2.32, z0: 0.35, z1: 0.2 }, C.second + 0.52, C.second + 0.92);
+  arrive(0, C.first, { x0: 0, x1: 0, z0: 4.4, z1: 1.2 }, C.first + 0.3, C.first + 0.56);
+  // The champion's own moment: a turn to the crowd (and a hop, for a favorite).
+  const champ = n.marble[0];
+  if (champ && t > C.trophy) {
+    const tau = t - C.trophy;
+    const turn = _shSmooth(_shSeg(tau, 0.1, 1.3)) * Math.PI * 2;
+    champ.quaternion.setFromAxisAngle(_shAxis.set(0, 1, 0), turn + (mine ? 0.5 * Math.sin(tau * 1.6) * _shSeg(tau, 1.3, 2) : 0));
+    if (mine) {
+      const hop = Math.abs(Math.sin((tau - 1.5) * Math.PI / 0.42));
+      if (tau > 1.5 && tau < 1.5 + 0.84) champ.position.y += 0.16 * hop;
+    }
+  }
+
+  // Trophy.
+  const tr = n.trophy;
+  if (t < C.trophy) { tr.visible = false; n.trophyShadow.material.opacity = 0; n.glint.material.opacity = 0; }
+  else {
+    const u = _shSeg(t, C.trophy, C.trophy + 0.75);
+    tr.visible = true;
+    tr.scale.setScalar(1.25 * Math.max(0.001, _shOutBack(u)));
+    tr.position.y = 0.55 * (1 - _shOutCubic(u));
+    tr.rotation.y = (1 - _shOutCubic(u)) * Math.PI * 2 + (t - C.trophy) * 0.22;
+    n.trophyShadow.material.opacity = 0.85 * u;
+    const pulse = Math.pow(Math.max(0, Math.sin((t - C.trophy) * 2.4)), 6);
+    n.glint.material.opacity = 0.85 * pulse * u;
+    const gs = 0.12 + 0.3 * pulse;
+    n.glint.scale.set(gs, gs, 1);
+  }
+
+  // Crown: down onto the champion, then a slow turn.
+  const cr = n.crown;
+  if (t < C.crown || !champ) cr.visible = false;
+  else {
+    const u = _shSeg(t, C.crown, C.crown + 1.05);
+    cr.visible = true;
+    const rest = n.crownRest + (champ.position.y - n.seatY[0]);
+    cr.position.set(0, rest + 1.6 * (1 - _shBounce(u)), 0);
+    cr.rotation.y = (t - C.crown) * 0.45 + (1 - _shOutCubic(u)) * 3;
+    cr.rotation.z = 0.22 * (1 - u) * Math.sin((t - C.crown) * 9);
+    cr.scale.setScalar(1.15 * (0.4 + 0.6 * _shOutCubic(_shSeg(t, C.crown, C.crown + 0.3))));
+  }
+
+  // Confetti from both sides.
+  const conf = n.confetti, k = 1.55;
+  for (let i = 0; i < conf.count; i++) {
+    const wave = i % n.confWaves;
+    const side = ((i / n.confWaves) | 0) % 2 ? 1 : -1;
+    const born = n.confTimes[wave] + _shHash(i, 1) * 0.22;
+    const tau = t - born;
+    if (tau <= 0) { _shSc.set(0, 0, 0); _shP.set(0, -5, 0); _shQ.set(0, 0, 0, 1); }
+    else {
+      const e = (1 - Math.exp(-k * tau)) / k;
+      const vx = -side * (1.6 + 5.4 * _shHash(i, 2));
+      const vy = 3.1 + 2.5 * _shHash(i, 3);
+      const vz = -4.2 + 5.6 * _shHash(i, 4);
+      const vt = 0.85 + 0.75 * _shHash(i, 5);
+      const sway = Math.min(1, tau) * 0.14;
+      let x = side * 3.7 + vx * e + sway * Math.sin(tau * (2.2 + 2 * _shHash(i, 6)) + i);
+      let y = 0.25 + (vy + vt) * e - vt * tau;
+      let z = 1.5 + vz * e + sway * Math.cos(tau * (1.8 + 2 * _shHash(i, 7)) + i * 1.7);
+      const sx = 1 + 0.8 * _shHash(i, 8);
+      if (y <= 0.012) {
+        // Landed: lie flat on the table where it came down.
+        y = 0.012 + (i % 7) * 0.0006;
+        _shQ.setFromAxisAngle(_shAxis.set(1, 0, 0), -Math.PI / 2);
+        _shQ.premultiply(_shQB.setFromAxisAngle(_shAxis.set(0, 1, 0), i * 2.4));
+      } else {
+        _shQ.setFromAxisAngle(_shAxis.set(1, 0, 0), tau * (5 + 6 * _shHash(i, 9)) + i);
+        _shQ.premultiply(_shQB.setFromAxisAngle(_shAxis.set(0, 1, 0), tau * (2 + 3 * _shHash(i, 10)) + i * 0.7));
+      }
+      _shP.set(x, y, z);
+      _shSc.set(sx, 1, 1);
+    }
+    _shM.compose(_shP, _shQ, _shSc);
+    conf.setMatrixAt(i, _shM);
+  }
+  conf.instanceMatrix.needsUpdate = true;
+
+  // Sparks round a favorite champion.
+  if (n.sparks.length && champ) {
+    const on = _shSeg(t, C.crown + 0.5, C.crown + 1.3);
+    for (let i = 0; i < n.sparks.length; i++) {
+      const s = n.sparks[i];
+      const a = t * 1.7 + (i / n.sparks.length) * Math.PI * 2;
+      const lifeT = ((t * 0.55 + i * 0.137) % 1);
+      s.position.set(Math.cos(a) * (0.42 + 0.1 * Math.sin(t * 2 + i)), champ.position.y - 0.25 + lifeT * 0.95, Math.sin(a) * (0.42 + 0.1 * Math.cos(t * 2 + i)));
+      s.material.opacity = on * Math.sin(lifeT * Math.PI) * 0.95;
+    }
+  }
+
+  // Camera: a slow orbit from the reveal on, easing in and rising to the champion.
+  const o = _shSmooth(_shSeg(t, C.reveal, C.end));
+  const yaw = (-17 + 47 * o) * Math.PI / 180;
+  const pitch = (25 - 6.5 * _shSmooth(_shSeg(t, C.reveal, C.card))) * Math.PI / 180;
+  const aspect = window.innerWidth / Math.max(1, window.innerHeight);
+  const fit = Math.max(2.35, 2.75 / aspect); // the whole podium, whatever the screen's shape
+  const half = fit * (1.16 - 0.24 * _shSmooth(_shSeg(t, C.reveal, C.crown + 1.5)));
+  S.target.set(0, 0.62 + 0.2 * _shSmooth(_shSeg(t, C.first, C.crown + 1)), 0.25);
+  _showAim(yaw, pitch, half, aspect);
+}
+function _showAim(yaw, pitch, half, aspect) {
+  const S = SHOW, cam = S.cam, dist = 30;
+  cam.position.set(S.target.x + Math.cos(pitch) * Math.sin(yaw) * dist, S.target.y + Math.sin(pitch) * dist, S.target.z + Math.cos(pitch) * Math.cos(yaw) * dist);
+  cam.up.set(0, 1, 0);
+  cam.lookAt(S.target);
+  cam.left = -half * aspect; cam.right = half * aspect; cam.top = half; cam.bottom = -half;
+  cam.updateProjectionMatrix();
+  cam.updateMatrixWorld(true);
+}
+// Sounds ride the clock too: each plays as its cue is crossed, never for a
+// cue a late screen joined after.
+function _showCuesCeremony(prev, t) {
+  const C = SHOW_CUES;
+  const hit = (at) => prev < at && t >= at;
+  if (hit(C.reveal + 0.2)) _showSfx('thunk', { v: 0.9 });
+  if (hit(C.reveal + 0.34)) _showSfx('tap', { pan: 0.3 });
+  if (hit(C.reveal + 0.47)) _showSfx('tap', { pan: -0.3 });
+  if (hit(C.reveal + 0.6)) _showSfx('tap');
+  if (hit(C.third + 0.92)) _showSfx('thunk', { pan: 0.35, v: 0.6 });
+  if (hit(C.second + 0.92)) _showSfx('thunk', { pan: -0.35, v: 0.6 });
+  if (hit(C.first + 0.56)) _showSfx('thunk', { v: 0.55 });
+  if (hit(C.trophy)) { _showSfx('thunk', { v: 0.85 }); _showSfx('fanfare'); }
+  if (hit(C.confetti)) _showSfx('confetti');
+  if (hit(C.crown + 0.4)) _showSfx('crown');
+  if (hit(C.confetti2)) _showSfx('confetti');
+  if (SHOW.opts.mine && hit(C.confetti2 + 1.25)) { _showSfx('confetti'); _showSfx('chime'); }
+}
+
+function _showBuildSpotlight(opts) {
+  const S = SHOW, sc = S.scene, R = CONFIG.marbleRadius;
+  const n = (S.n = {});
+  n.room = _showRoom(sc, _lowQ ? 4 : 8);
+  n.lights = _showLights(sc);
+  n.lights.glow.position.set(0.6, 2.2, 2.2);
+  const stand = new THREE.Mesh(_showOwn(new THREE.CylinderGeometry(0.62, 0.7, 0.2, 48)), _showWood(WOOD_COLORS.dark, 0.5, 0.5));
+  stand.position.y = -0.1;
+  sc.add(stand);
+  const top = new THREE.Mesh(_showOwn(new THREE.CylinderGeometry(0.5, 0.56, 0.07, 48)), _showWood(WOOD_COLORS.light, 0.6, 0.55));
+  top.position.y = 0.035;
+  sc.add(top);
+  const ring = new THREE.Mesh(_showOwn(new THREE.TorusGeometry(0.4, 0.03, 10, 48)), _showMetal(0xc9952a));
+  ring.rotation.x = Math.PI / 2;
+  ring.position.y = 0.085;
+  sc.add(ring);
+  const sh = _showContact(_podiumShadowTexture(), 1.5, 1.5, 0.85);
+  sh.position.y = 0.074;
+  sc.add(sh);
+  const m = (n.marble = _showMarble(opts.marble || {}));
+  n.k = 2.7; // a marble big enough to read as the star of the card
+  m.scale.setScalar(n.k);
+  n.restY = 0.07 + R * n.k - 0.05;
+  m.position.set(0, n.restY, 0);
+  sc.add(m);
+  n.sparks = [];
+  for (let i = 0; i < (opts.mine ? 12 : 6); i++) {
+    const s = new THREE.Sprite(_showOwn(new THREE.SpriteMaterial({ map: n.room.discTex, color: i % 3 ? 0xffd86b : 0xffffff, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false })));
+    s.scale.set(0.1, 0.1, 1);
+    sc.add(s);
+    n.sparks.push(s);
+  }
+  S.focus.set(0, n.restY, 0);
+}
+function _showPoseSpotlight(t) {
+  const S = SHOW, n = S.n, L = n.lights;
+  const up = _shSmooth(_shSeg(t, 0, 0.45));
+  L.amb.intensity = L.base.amb * up;
+  L.key.intensity = L.base.key * up;
+  L.rim.intensity = L.base.rim * up * 1.4;
+  L.fillL.intensity = L.base.fillL * up;
+  L.glow.intensity = 14 * up;
+  for (const b of n.room.bokeh) b.material.opacity = b.userData.base * up * (0.75 + 0.25 * Math.sin(t * 0.9 + b.userData.ph));
+  const still = !!S.opts.still;
+  const m = n.marble;
+  m.scale.setScalar(n.k * (still ? 1 : 0.55 + 0.45 * _shOutBack(_shSeg(t, 0, 0.55))));
+  m.position.y = n.restY + (still ? 0 : 0.03 * Math.sin(t * 1.9));
+  m.rotation.set(0.12, still ? 0.5 : t * 0.95 + 0.5, 0);
+  for (let i = 0; i < n.sparks.length; i++) {
+    const s = n.sparks[i];
+    const a = t * 1.2 + (i / n.sparks.length) * Math.PI * 2;
+    const lifeT = (t * 0.5 + i * 0.173) % 1;
+    s.position.set(Math.cos(a) * 0.86, n.restY - 0.55 + lifeT * 1.25, Math.sin(a) * 0.86);
+    s.material.opacity = still ? 0 : up * Math.sin(lifeT * Math.PI) * 0.9;
+  }
+  const r = S.rect;
+  const aspect = r && r.h > 0 ? r.w / r.h : 1;
+  S.target.set(0, n.restY - 0.04, 0);
+  _showAim((still ? 0 : 0.12 * Math.sin(t * 0.5)), 9 * Math.PI / 180, Math.max(0.98, 0.98 / aspect), aspect);
+}
+
+function _showStart(kind, opts) {
+  if (!_showCan() || (kind !== 'ceremony' && kind !== 'spotlight')) return false;
+  _showStop();
+  const S = SHOW;
+  try {
+    S.token++;
+    S.opts = opts || {};
+    S.scene = new THREE.Scene();
+    S.cam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 110);
+    S.kind = kind; // set before building: the eviction guard reads it
+    S.rect = kind === 'spotlight' ? S.opts.rect || null : null;
+    if (kind === 'ceremony') _showBuildCeremony(S.opts);
+    else _showBuildSpotlight(S.opts);
+    S.speed = Math.max(0.25, Math.min(4, S.opts.speed || 1));
+    S.t0 = Math.max(0, S.opts.t || 0);
+    S.t = S.prevT = S.t0;
+    S.startedAt = performance.now();
+    S.endAt = S.opts.endSec != null ? S.opts.endSec : kind === 'ceremony' ? SHOW_CUES.end + 45 : 30;
+    _showTick(S.startedAt);
+    _busyUntil = S.startedAt + 800;
+    return true;
+  } catch (e) {
+    console.warn('[marble] presentation unavailable:', e && e.message);
+    S.kind = kind; // so the partial build is released
+    _showStop();
+    return false;
+  }
+}
+function _showStop() {
+  const S = SHOW;
+  if (!S.kind) return;
+  S.token++; // anything still loading for this show is dropped when it lands
+  for (const w of S.skinModels) {
+    // Clones of a cached model: their materials are ours, the geometry and
+    // textures belong to the cache (released by the usual eviction).
+    w.traverse((n) => {
+      if (!n.isMesh || !n.material) return;
+      (Array.isArray(n.material) ? n.material : [n.material]).forEach((mm) => mm.dispose());
+    });
+  }
+  for (const o of S.owned) { try { o.dispose(); } catch (e) { /* already gone */ } }
+  if (S.scene) { S.scene.environment = null; S.scene.clear(); }
+  S.owned = []; S.skinModels = []; S.skinUrls = new Set();
+  S.kind = null; S.scene = null; S.cam = null; S.n = null; S.opts = null; S.rect = null;
+  // The course takes the stage again: repaint it and its shadows at once.
+  _shadowsDirty = true;
+  _busyUntil = performance.now() + 800;
+}
+function _showTick(now) {
+  const S = SHOW;
+  if (!S.kind) return;
+  S.prevT = S.t;
+  S.t = S.t0 + ((now - S.startedAt) / 1000) * S.speed;
+  if (S.t > S.endAt) { _showStop(); return; }
+  if (S.kind === 'ceremony') {
+    if (!S.opts.muted) _showCuesCeremony(S.prevT, S.t);
+    _showPoseCeremony(S.opts.freezeAt != null ? Math.min(S.t, S.opts.freezeAt) : S.t);
+  } else _showPoseSpotlight(S.t);
+}
+// The whole stage (a ceremony), in place of the course.
+function _showRenderFull() {
+  const S = SHOW;
+  if (_lensInRenderer()) renderWithLens(S.cam, S.scene, S.focus);
+  else renderer.render(S.scene, S.cam);
+}
+// A spotlight, drawn over the finished frame inside the host's rectangle.
+function _showRenderInset() {
+  const S = SHOW, r = S.rect;
+  if (!r || !(r.w > 4) || !(r.h > 4)) return;
+  const W = renderer.domElement.clientWidth, H = renderer.domElement.clientHeight;
+  const x = Math.max(0, Math.round(r.x)), y = Math.max(0, Math.round(H - r.y - r.h));
+  const w = Math.min(W - x, Math.round(r.w)), h = Math.min(H - y, Math.round(r.h));
+  if (w <= 4 || h <= 4) return;
+  const auto = renderer.autoClear;
+  renderer.setRenderTarget(null);
+  renderer.autoClear = false;
+  renderer.setViewport(x, y, w, h);
+  renderer.setScissor(x, y, w, h);
+  renderer.setScissorTest(true);
+  renderer.clearDepth();
+  renderer.render(S.scene, S.cam);
+  renderer.setScissorTest(false);
+  renderer.setViewport(0, 0, W, H);
+  renderer.setScissor(0, 0, W, H);
+  renderer.autoClear = auto;
+}
+
+// ---- celebration sounds (procedural, and only with sound switched on) -------
+function _showVoice(ctx, freq, when, dur, vol, pan) {
+  // A small brass voice: two detuned saws through a filter that opens on the attack.
+  const out = _hitOut(ctx, pan || 0);
+  const f = ctx.createBiquadFilter();
+  f.type = 'lowpass';
+  f.Q.value = 1.1;
+  f.frequency.setValueAtTime(500, when);
+  f.frequency.linearRampToValueAtTime(Math.min(5200, freq * 5), when + 0.05);
+  f.frequency.exponentialRampToValueAtTime(Math.max(600, freq * 1.6), when + dur);
+  const g = ctx.createGain();
+  g.gain.setValueAtTime(0.0001, when);
+  g.gain.linearRampToValueAtTime(vol, when + 0.025);
+  g.gain.setValueAtTime(vol * 0.85, when + Math.max(0.03, dur * 0.55));
+  g.gain.exponentialRampToValueAtTime(0.0001, when + dur);
+  f.connect(g); g.connect(out);
+  for (const det of [-5, 6]) {
+    const o = ctx.createOscillator();
+    o.type = 'sawtooth';
+    o.frequency.value = freq;
+    o.detune.value = det;
+    o.connect(f);
+    o.start(when); o.stop(when + dur + 0.03);
+  }
+}
+let _showNoiseBuf = null;
+function _showSfx(name, o) {
+  if (SIM_ONLY || !_soundEnabled) return;
+  const ctx = _ensureAudio();
+  if (!ctx || !_masterBus) return;
+  o = o || {};
+  const pan = o.pan || 0;
+  const now = ctx.currentTime + 0.01;
+  try {
+    if (name === 'thunk') {
+      // A block of wood set down on a table.
+      playClack(o.v == null ? 0.75 : o.v, SURFACES.floor, pan);
+      playClack((o.v == null ? 0.75 : o.v) * 0.5, SURFACES.wood, pan);
+    } else if (name === 'tap') {
+      playClack(0.42, SURFACES.wood, pan);
+    } else if (name === 'chime') {
+      _playTone(783.99, now, 0.5, 0.2, pan);
+      _playTone(1046.5, now + 0.1, 0.7, 0.2, pan);
+      _playTone(1318.51, now + 0.2, 0.95, 0.16, pan);
+    } else if (name === 'fanfareShort') {
+      const v = 0.075;
+      _showVoice(ctx, 523.25, now, 0.13, v, 0);
+      _showVoice(ctx, 659.25, now + 0.13, 0.13, v, 0);
+      _showVoice(ctx, 783.99, now + 0.26, 0.55, v, 0);
+      _showVoice(ctx, 523.25, now + 0.26, 0.55, v * 0.6, -0.2);
+      _showVoice(ctx, 659.25, now + 0.26, 0.55, v * 0.6, 0.2);
+    } else if (name === 'fanfare') {
+      const v = 0.08;
+      const line = [[392, 0, 0.15], [523.25, 0.16, 0.15], [659.25, 0.32, 0.15], [783.99, 0.48, 0.34], [659.25, 0.86, 0.14], [783.99, 1.02, 0.95]];
+      for (const [f, at, d] of line) _showVoice(ctx, f, now + at, d, v, 0);
+      _showVoice(ctx, 523.25, now + 1.02, 0.95, v * 0.6, -0.25);
+      _showVoice(ctx, 659.25, now + 1.02, 0.95, v * 0.6, 0.25);
+      _showVoice(ctx, 261.63, now + 1.02, 0.95, v * 0.55, 0);
+      _playTone(1567.98, now + 1.04, 1.1, 0.07, 0);
+    } else if (name === 'confetti') {
+      // Soft paper: a short breath of filtered noise.
+      if (!_showNoiseBuf || _showNoiseBuf.sampleRate !== ctx.sampleRate) {
+        const len = Math.floor(ctx.sampleRate * 0.7);
+        _showNoiseBuf = ctx.createBuffer(1, len, ctx.sampleRate);
+        const d = _showNoiseBuf.getChannelData(0);
+        for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
+      }
+      const src = ctx.createBufferSource();
+      src.buffer = _showNoiseBuf;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass'; bp.frequency.value = 5200; bp.Q.value = 0.6;
+      const hp = ctx.createBiquadFilter();
+      hp.type = 'highpass'; hp.frequency.value = 1800;
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.linearRampToValueAtTime(0.085, now + 0.03);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.62);
+      src.connect(bp); bp.connect(hp); hp.connect(g); g.connect(_masterBus);
+      src.start(now); src.stop(now + 0.7);
+    } else if (name === 'crown') {
+      _playTone(2093, now, 0.9, 0.06, 0);
+      _playTone(2637.02, now + 0.07, 1.0, 0.05, 0.2);
+      _playTone(3135.96, now + 0.14, 1.2, 0.04, -0.2);
+    }
+  } catch (e) { /* a sound never breaks a celebration */ }
+}
+
 let _camSizeSeen = 0;
 function animate() {
   // Physics-only: no frame loop at all. Races there are run to completion in
@@ -10763,6 +11638,7 @@ function animate() {
   updateGlassCase(frameTime);
   updateCollapse(frameTime);
   updateTrails(frameTime);
+  _showTick(now); // a celebration, if one has the stage: its own clock, its own scene
 
   // Hidden tabs get near-zero rAF ticks from the browser already; on the ones
   // that do fire, skip the paint entirely (physics above still advances so the
@@ -10771,9 +11647,16 @@ function animate() {
   _syncLensStrips();
   syncEnvironment();
 
+  // A ceremony has the whole stage: the course is not drawn until it ends.
+  if (SHOW.kind === 'ceremony') {
+    _paintedAt = now;
+    _showRenderFull();
+    return;
+  }
+
   // Between races, with the camera at rest, only flags and markers stir:
   // paint those frames at 30 a second instead of every one.
-  const busy = updateShadows(now) || _cameraMoved() || STATE.splitScreen || STATE.trailMode || marbles.some((m) => m.podiumAnim);
+  const busy = updateShadows(now) || _cameraMoved() || STATE.splitScreen || STATE.trailMode || !!SHOW.kind || marbles.some((m) => m.podiumAnim);
   if (busy) _busyUntil = now + 800;
   else if (now > _busyUntil && now - _paintedAt < 30) return;
   _paintedAt = now;
@@ -10789,6 +11672,7 @@ function animate() {
     if (_lens) _disposeLens(); // blur switched off or tier dropped: give the memory back
     renderer.render(scene, camera);
   }
+  if (SHOW.kind === 'spotlight') _showRenderInset();
 }
 
 animate();

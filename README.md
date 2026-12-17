@@ -127,6 +127,18 @@ The viewer's auto-camera lives in `public/tv-director.js` — a pure, unit-teste
 module whose `RULES` (minimum shot length, phase thresholds, how often the
 viewer's own marble gets a shot) can be tuned without touching the viewer.
 
+Victory celebrations (the qualifier and semifinal winner cards, and the
+championship ceremony on its podium) are overlays that fit themselves into the
+time before the next race: their rules are in `public/celebration-model.js`
+(unit-tested), the viewer side in `public/celebration.js`, and the podium scene
+is a separate three.js scene inside `public/marble_run.html`
+(`marbleAPI.present`) that the race simulation never sees. To see any of them
+without waiting for a tournament, open the site on `localhost` with
+`?celebrate` for a small preview panel, or call
+`__celebrate('qualifier' | 'semifinal' | 'championship', { mine, out, wildcard, cardOnly, reduced, offsetSec, roomMs })`
+in the console. Previews use made-up results, are labelled as such, save
+nothing, and do not exist on any other hostname.
+
 ## Test
 
 ```bash

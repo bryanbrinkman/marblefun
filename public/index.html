@@ -248,6 +248,7 @@
         <div class="pr-starters" id="prStarters"></div>
         <div class="pr-actions">
           <button class="btn" id="watchLatestBtn" hidden>▶ Watch the last race again</button>
+          <button class="btn" id="viewChampBtn" hidden>🏆 Champion card</button>
         </div>
       </div>
       <!-- Minimized: one line that keeps the countdown readable. -->
@@ -360,26 +361,28 @@
     </div>
 
     <!-- ================= CHAMPION MOMENT ======================================= -->
-    <div class="champ-overlay" id="champOverlay" hidden>
-      <canvas id="fwCanvas" aria-hidden="true"></canvas>
-      <div class="co-inner">
-        <div class="co-kicker" id="coKicker">Tournament champion</div>
-        <div class="co-ball" id="coBall"><span class="co-shine"></span></div>
-        <div class="co-num" id="coNum"></div>
-        <div class="co-name" id="coName"></div>
-        <div class="co-path" id="coPath"></div>
-        <div class="co-meta" id="coMeta"></div>
-        <div class="co-you" id="coYou" hidden></div>
-        <div class="co-actions">
-          <button class="btn primary" id="coShare">Share the moment</button>
-          <a class="btn" href="/champions">Champions archive</a>
-        </div>
-      </div>
-      <button class="modal-close co-close" id="coClose" aria-label="Close">✕</button>
+    <!-- Victory celebrations (celebration.js). The result card follows a
+         qualifier or a semifinal; the ceremony follows the final: a curtain
+         and captions over the podium scene (drawn by the game in a scene of
+         its own), then the title card. Both are overlays that give way to
+         the schedule. -->
+    <div class="cel" id="cel" hidden>
+      <canvas class="cel-confetti" id="celConfetti" aria-hidden="true"></canvas>
+      <div class="cel-card" id="celCard" role="group" aria-label="Race winner"></div>
     </div>
+    <div class="cer" id="cer" hidden>
+      <div class="cer-curtain" id="cerCurtain" aria-hidden="true"></div>
+      <canvas class="cer-confetti" id="cerConfetti" aria-hidden="true"></canvas>
+      <div class="cer-caption" id="cerCaption" aria-hidden="true"></div>
+      <div class="cer-card" id="cerCard" role="dialog" aria-labelledby="cerTitle" hidden></div>
+      <button class="btn cer-skip" id="cerSkip" data-cer="skip">Skip celebration</button>
+    </div>
+    <div class="cel-preview-tag" id="celPreviewTag" hidden aria-hidden="true">Preview · made-up result</div>
 
     <script src="event-state.js"></script>
     <script src="ui-model.js"></script>
+    <script src="celebration-model.js"></script>
+    <script src="celebration.js"></script>
     <script src="tournament-core.js"></script>
     <script src="tv-director.js"></script>
     <script src="viewer.js"></script>

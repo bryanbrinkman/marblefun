@@ -29,6 +29,9 @@ const model = {
   standings: [],
   champion: null,
   currentKey: null,
+  commit: null, // the tournament's published commitment (tells one tournament 7 from another after a reset)
+  completedAt: null, // when the champion was declared, on this device's clock
+  nextAt: null, // when the stage is needed again after that, if the server said
 };
 
 let clockOffset = 0; // serverNow - clientNow
@@ -113,6 +116,8 @@ async function startReplay(race) {
   // back in. trackSeed arrives earlier, at announce, for course pre-build.
   if (race.raceSeed == null || race.trackSeed == null) return;
   startedRaces.add(race.key);
+  celStopAll('race'); // the stage belongs to the race
+  celWarm(race);
   // A "watch latest" replay yields the stage to the live race — flash a TV
   // channel-change so the hard cut reads as "we're going live now".
   if (replaying) {
@@ -305,13 +310,6 @@ function advanceRule(race) {
   if (race.roundKey === 'final') return 'Winner takes the title';
   if (race.roundKey === 'semis') return 'Winner reaches the final · fastest runner-up of the four semifinals goes too';
   return 'Winner advances to the semifinals';
-}
-// Human name of the round a winner of `race` moves on to.
-function nextRoundName(race) {
-  if (!race) return '';
-  if (race.roundKey === 'heats') return 'the semifinals';
-  if (race.roundKey === 'semis') return 'the final';
-  return '';
 }
 // Compact labels for the card and schedule lines ("Qualifier 15").
 function raceShort(race) {
@@ -594,10 +592,12 @@ if (el('raceBoard'))
 let _careers = null; // Map(id -> {races, wins, podiums, titles})
 let _careersState = 'idle'; // idle | loading | ok | error
 let _careersAt = 0;
+let _careersDataAt = 0; // when the record on hand was asked for (0: none yet)
 async function loadCareers() {
   // A refresh keeps showing the record it already has while the new one loads.
   if (!_careers) _careersState = 'loading';
-  _careersAt = Date.now();
+  const askedAt = Date.now();
+  _careersAt = askedAt;
   try {
     const r = await fetch('/api/careers', { cache: 'no-store' });
     if (!r.ok) throw new Error('HTTP ' + r.status);
@@ -605,12 +605,14 @@ async function loadCareers() {
     if (d && Array.isArray(d.careers)) {
       _careers = new Map(d.careers.map((c) => [c.id, c]));
       _careersState = 'ok';
+      _careersDataAt = askedAt;
     } else if (!_careers) _careersState = 'error';
   } catch {
     if (!_careers) _careersState = 'error';
   }
   renderMyMarble();
   renderPicker();
+  cerRefresh(); // a champion's title card shows its record
 }
 function careerLine(id) {
   if (_careersState !== 'ok' || !_careers || id == null) return '';
@@ -682,16 +684,54 @@ function setConn(state, text, title) {
 // ---- your marble ---------------------------------------------------------------
 // One of the 100 marbles is *yours*: persisted locally, marked in the game,
 // and given one persistent card at the bottom of the screen.
+//
+// followId is who you are cheering for right now. Normally that is your
+// long-term favorite (homeId, the one that is saved). When your favorite is
+// out and you "cheer for another racer", that racer stands in for the rest of
+// this tournament only: homeId is untouched and takes over again when the
+// next tournament begins. Picking a marble any other way changes the favorite.
 let followId = null;
+let homeId = null;
+let _cheer = null; // { key: tournament, id }: the stand-in, if any
 try {
   const v = localStorage.getItem('marbleFollow');
-  if (v != null && v !== '') followId = JSON.parse(v);
+  if (v != null && v !== '') homeId = JSON.parse(v);
+  followId = homeId;
+  const c = JSON.parse(localStorage.getItem('mrCheer') || 'null');
+  if (c && c.key && c.id != null) _cheer = c;
 } catch {}
 function saveFollow() {
   try {
-    if (followId == null) localStorage.removeItem('marbleFollow');
-    else localStorage.setItem('marbleFollow', JSON.stringify(followId));
+    if (homeId == null) localStorage.removeItem('marbleFollow');
+    else localStorage.setItem('marbleFollow', JSON.stringify(homeId));
+    if (_cheer) localStorage.setItem('mrCheer', JSON.stringify(_cheer));
+    else localStorage.removeItem('mrCheer');
   } catch {}
+}
+function cheering() {
+  return !!_cheer && followId === _cheer.id && homeId != null && homeId !== followId;
+}
+// Everything that shows who you are cheering for.
+function refreshFollowUi() {
+  applyFollow(followStageRace());
+  renderPicker();
+  renderHero();
+  renderMyMarble();
+  renderPreRace();
+  renderDrawer();
+}
+// The tournament is known (or changed): a stand-in belongs to one tournament.
+function syncCheer() {
+  if (!_cheer) return;
+  const key = celTourKey();
+  if (key == null) return;
+  const want = _cheer.key === key && homeId != null ? _cheer.id : homeId;
+  if (_cheer.key !== key || homeId == null) { _cheer = null; saveFollow(); }
+  if (followId !== want) {
+    followId = want;
+    if (followId == null) followCamSet(false, { quiet: true });
+    refreshFollowUi();
+  }
 }
 function followedStanding() {
   return followId == null ? null : model.standings.find((m) => m.id === followId) || null;
@@ -761,18 +801,22 @@ function marbleNameOf(id) {
 // Choosing a favorite persists it and marks it; what the camera does about it
 // is decided in confirmPick (follow now if it is racing, offer otherwise).
 function setFollow(id, opts = {}) {
+  // Chosen from "Cheer for another racer": a stand-in for this tournament.
+  const standIn = !!(opts.cheer || (picker.cheer && !el('pickerModal').hidden));
+  const key = celTourKey();
+  if (standIn && id != null && homeId != null && id !== homeId && key != null) {
+    _cheer = { key, id };
+  } else {
+    _cheer = null;
+    homeId = id;
+  }
   followId = id;
   saveFollow();
-  applyFollow(followStageRace());
   if (id == null) {
     followCamSet(false, { quiet: true });
     hidePickCard();
   }
-  renderPicker();
-  renderHero();
-  renderMyMarble();
-  renderPreRace();
-  renderDrawer();
+  refreshFollowUi();
   if (id != null && !opts.quiet) confirmPick(id);
 }
 
@@ -843,7 +887,7 @@ function confirmPick(id) {
     setCameraChoice('follow', { quiet: true });
   }
   showPickCard(id);
-  announce(`You're cheering for #${numOf(id)} ${marbleNameOf(id)}. ${out.line}.`);
+  announce(`You're cheering for #${numOf(id)} ${marbleNameOf(id)}${cheering() ? ` for this tournament. #${numOf(homeId)} ${marbleNameOf(homeId)} is still your marble` : ''}. ${out.line}.`);
 }
 // Your marble is on the track right now → put the follow camera on it.
 function followMineIfRacing() {
@@ -862,12 +906,14 @@ function renderPickCard() {
   const out = UI.pickOutcome(ctx);
   const can3d = rendererState !== 'failed';
   const following = followCamOn && !tvMode && camSubjectId() === pc.id;
-  const title = `Cheering for #${numOf(pc.id)} ${marbleNameOf(pc.id)}`;
+  const title = `Cheering for #${numOf(pc.id)} ${marbleNameOf(pc.id)}${cheering() && pc.id === followId ? ' this tournament' : ''}`;
   if (el('pcTitle').textContent !== title) {
     el('pcTitle').textContent = title;
     el('pcArt').innerHTML = swatchHtml(pc.id, marbleColor(pc.id), 'sw xl');
   }
-  if (el('pcLine').textContent !== out.line) el('pcLine').textContent = out.line;
+  // A stand-in says so: the favorite itself has not changed.
+  const pcLine = cheering() && pc.id === followId ? `${out.line} · #${numOf(homeId)} ${marbleNameOf(homeId)} is still your marble` : out.line;
+  if (el('pcLine').textContent !== pcLine) el('pcLine').textContent = pcLine;
   // The camera half: what it is doing, or the one-tap offer.
   let cam = '';
   let act = '';
@@ -1197,7 +1243,7 @@ function closeHow() {
 // published draw — a lineup that isn't drawn is never shown), everyone still
 // competing, and all 100. The first two are big racer cards; the field tabs
 // are the compact grid.
-const picker = { tab: 'all', query: '', userTab: false };
+const picker = { tab: 'all', query: '', userTab: false, cheer: false };
 let _pickerOpener = null;
 let _pickerSig = ''; // what the panel currently shows (tab + marbles)
 let _pickerGuardUntil = 0; // taps on the panel are ignored until then (the lineup just changed under the finger)
@@ -1320,7 +1366,8 @@ function renderPicker() {
   // Note line: what this view is, and — when the feed is unsure — that it is.
   const connSt = (el('conn') && el('conn').dataset.state) || '';
   let note = '';
-  if (!loaded) note = 'Loading the field — names are ready, tournament status is on its way.';
+  if (picker.cheer && homeId != null) note = `Just for this tournament — #${numOf(homeId)} ${marbleNameOf(homeId)} stays your marble and is back next time.`;
+  else if (!loaded) note = 'Loading the field — names are ready, tournament status is on its way.';
   else if (connSt === 'reconnecting' || connSt === 'offline') note = 'Reconnecting to the live race — this is the last lineup received. Your pick is saved either way.';
   else if (model.champion) note = featured || !list.length ? '' : `Tournament complete — #${numOf(model.champion.id)} ${model.champion.name} is champion. Everyone races again next tournament.`;
   else if (tab === 'racing' && race) note = `${raceLabel(race)} · on the track now. ${advanceRule(race)}.`;
@@ -1419,6 +1466,11 @@ function openPicker(opts = {}) {
   if (opts.tab) { picker.tab = opts.tab; picker.userTab = true; }
   else { picker.tab = UI.defaultPickerTab({ racing: lu.racing, next: lu.next, standings: model.standings, champion: model.champion }); picker.userTab = false; }
   picker.query = '';
+  // "Cheer for another racer": the pick stands in for this tournament and the
+  // favorite stays (only offered when there is a favorite to keep).
+  picker.cheer = !!opts.cheer && homeId != null;
+  const pt = el('pickerTitle');
+  if (pt) pt.textContent = picker.cheer ? 'Cheer for another racer' : 'Pick your marble';
   const s = el('pickerSearch');
   if (s) s.value = '';
   _pickerSig = '';
@@ -1441,6 +1493,7 @@ function closePicker() {
   const ov = el('pickerModal');
   if (!ov || ov.hidden) return;
   ov.hidden = true;
+  picker.cheer = false;
   if (_pickerOpener && document.contains(_pickerOpener)) { try { _pickerOpener.focus(); } catch {} }
   _pickerOpener = null;
   renderHero();
@@ -1545,6 +1598,7 @@ async function startReplayOf(last) {
     announce(req.reason);
     return;
   }
+  celStopAll('race');
   replaying = true;
   _replayRace = last;
   _replayMode = req.action === 'fallback' ? 'recorded' : '3d';
@@ -1785,7 +1839,7 @@ function stagesHtml(compact) {
 function renderPreRace() {
   const panel = el('preRace');
   if (!panel) return;
-  const celebrating = !el('champOverlay').hidden;
+  const celebrating = celResultActive() || cerActive();
   const heroUp = !el('pickHero').hidden;
   const momentUp = !el('moment').hidden;
   // While the 3D track loads, the loading screen is the only thing on the
@@ -1813,6 +1867,7 @@ function renderPreRace() {
   el('prRemaining').textContent = UI.remainingLine({ standings: model.standings, champion: model.champion, activeRound: activeRound() });
   const latest = !!lastDoneRace() && mode === 'server';
   el('watchLatestBtn').hidden = !latest;
+  if (el('viewChampBtn')) el('viewChampBtn').hidden = !(model.champion && cerFinal() && cerFinal().result);
 
   if (model.champion) {
     state.textContent = 'Tournament complete';
@@ -1931,8 +1986,11 @@ async function submitClientSeed(race, win) {
 function ingestSnapshot(msg) {
   clockOffset = msg.serverNow - Date.now();
   leadMs = msg.announceLeadMs || leadMs;
-  const prevTid = model.tournamentId;
+  const prevKey = celTourKey();
   model.tournamentId = msg.tournament ? msg.tournament.id : null;
+  model.commit = (msg.tournament && msg.tournament.commit) || null;
+  model.completedAt = msg.tournament && msg.tournament.completedAt ? toLocal(msg.tournament.completedAt) : null;
+  model.nextAt = msg.tournament && msg.tournament.nextAt ? toLocal(msg.tournament.nextAt) : null;
   model.rounds = msg.rounds;
   model.marbles = msg.marbles;
   model.standings = msg.standings;
@@ -1943,14 +2001,20 @@ function ingestSnapshot(msg) {
   for (const race of model.racesByKey.values()) if (race.result) startedRaces.add(race.key);
 
   if (typeof msg.paused === 'boolean') reflectServerPaused(msg.paused);
-  if (!msg.tournament || !msg.tournament.champion) hideChampionCelebration(false);
   hideMoment();
 
   const cur = msg.current;
   model.currentKey = cur ? cur.raceKey : null;
   renderAll();
-  if (prevTid != null && model.tournamentId != null && prevTid !== model.tournamentId) onNewTournament();
-  if (model.champion && !championSeen()) showChampionCelebration(model.champion);
+  // A different tournament (the next one, or the same number after a reset).
+  const key = celTourKey();
+  if (prevKey != null && key != null && prevKey !== key) onNewTournament();
+  else if (!model.champion) cerEnd('new'); // a ceremony belongs to a finished tournament
+  syncCheer();
+  // The champion is in and this screen has not had its ceremony: join it where
+  // everyone else is by now (or show the title card, or nothing if a race is due).
+  if (model.champion) { cerRefresh(); cerBegin('late'); }
+  celRebudget();
   if (cur && (cur.phase === 'announced' || cur.phase === 'running')) {
     const race = model.racesByKey.get(cur.raceKey);
     if (race && !race.result) scheduleStart(race);
@@ -1973,136 +2037,6 @@ async function loadChampions() {
     _champs = { state: 'error', rows: _champs.rows };
   }
   renderDrawer();
-}
-
-// ---- tournament-champion celebration --------------------------------------
-let _fwRaf = 0;
-let _fwTimer = 0;
-function startFireworks(baseColor) {
-  if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-  const cv = el('fwCanvas');
-  if (!cv) return;
-  const ctx = cv.getContext('2d');
-  const dpr = Math.min(window.devicePixelRatio || 1, 2);
-  cv.width = cv.clientWidth * dpr;
-  cv.height = cv.clientHeight * dpr;
-  const palette = ['#ffcf5c', '#ffffff', '#ff9d3c', baseColor || '#5bc0de'];
-  const rockets = [];
-  const sparks = [];
-  const launch = () => {
-    rockets.push({ x: cv.width * (0.15 + Math.random() * 0.7), y: cv.height + 10, vy: -(cv.height * (0.011 + Math.random() * 0.005)), burstY: cv.height * (0.18 + Math.random() * 0.3), color: palette[(Math.random() * palette.length) | 0] });
-  };
-  const burst = (r) => {
-    const n = 70 + ((Math.random() * 40) | 0);
-    for (let i = 0; i < n; i++) {
-      const a = (i / n) * Math.PI * 2 + Math.random() * 0.2;
-      const sp = (2 + Math.random() * 4.2) * dpr;
-      sparks.push({ x: r.x, y: r.y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, life: 1, decay: 0.009 + Math.random() * 0.011, color: Math.random() < 0.75 ? r.color : '#ffffff' });
-    }
-  };
-  launch(); launch(); launch();
-  _fwTimer = setInterval(launch, 650);
-  const tick = () => {
-    ctx.clearRect(0, 0, cv.width, cv.height);
-    for (let i = rockets.length - 1; i >= 0; i--) {
-      const r = rockets[i];
-      r.y += r.vy;
-      ctx.fillStyle = r.color;
-      ctx.fillRect(r.x - dpr, r.y, dpr * 2, dpr * 7);
-      if (r.y <= r.burstY) { burst(r); rockets.splice(i, 1); }
-    }
-    for (let i = sparks.length - 1; i >= 0; i--) {
-      const s = sparks[i];
-      s.x += s.vx; s.y += s.vy; s.vy += 0.045 * dpr; s.vx *= 0.985; s.life -= s.decay;
-      if (s.life <= 0) { sparks.splice(i, 1); continue; }
-      ctx.globalAlpha = Math.max(0, s.life);
-      ctx.fillStyle = s.color;
-      ctx.fillRect(s.x, s.y, dpr * 3, dpr * 3);
-    }
-    ctx.globalAlpha = 1;
-    _fwRaf = requestAnimationFrame(tick);
-  };
-  _fwRaf = requestAnimationFrame(tick);
-}
-function stopFireworks() {
-  if (_fwRaf) cancelAnimationFrame(_fwRaf);
-  if (_fwTimer) clearInterval(_fwTimer);
-  _fwRaf = 0;
-  _fwTimer = 0;
-  const cv = el('fwCanvas');
-  if (cv) { const ctx = cv.getContext('2d'); ctx && ctx.clearRect(0, 0, cv.width, cv.height); }
-}
-function roundShort(race) {
-  if (race.roundKey === 'final') return 'Final';
-  if (race.roundKey === 'semis') return `Semi ${race.indexInRound + 1}`;
-  return `Race ${race.indexInRound + 1}`;
-}
-let _champShownFor = null;
-function championSeenKey(tid) {
-  return 'mrChampSeen:' + (tid != null ? tid : 'local');
-}
-function championSeen() {
-  try { return sessionStorage.getItem(championSeenKey(model.tournamentId)) === '1'; } catch { return false; }
-}
-function markChampionSeen() {
-  try { sessionStorage.setItem(championSeenKey(_champShownFor), '1'); } catch {}
-}
-function showChampionCelebration(champion) {
-  const ov = el('champOverlay');
-  if (!ov || !champion) return;
-  hideMoment();
-  let color = '#ffcf5c';
-  const fin = model.racesByKey.get('final:0');
-  if (fin && fin.result && fin.result[0] && fin.result[0].color) color = fin.result[0].color;
-  const ball = el('coBall');
-  const skin = marbleManifest && (marbleManifest[champion.id] || marbleManifest[String(champion.id)]);
-  if (skin && skin.img) {
-    ball.style.backgroundImage = `url("${skin.img}")`;
-  } else {
-    ball.style.removeProperty('background-image');
-    ball.style.setProperty('--c1', color);
-    ball.style.setProperty('--c2', shadeColor(color, 0.45));
-  }
-  const mine = followId === champion.id;
-  el('coKicker').textContent = mine ? 'Your marble did it' : 'Tournament champion';
-  el('coNum').textContent = '#' + numOf(champion.id);
-  el('coName').textContent = champion.name;
-  const road = roadFor(champion.id);
-  el('coPath').innerHTML = road
-    .map((p) => `<span class="co-step"><i>${roundShort(p.race)}</i><b>${p.rank ? ordinal(p.rank) : '—'}</b><small>${p.timeSec == null ? 'DNF' : ''}</small></span>`)
-    .join('<span class="co-arrow" aria-hidden="true">›</span>');
-  const bits = [];
-  if (model.tournamentId != null) bits.push(`Tournament ${model.tournamentId}`);
-  bits.push('100 marbles entered');
-  const c = _careersState === 'ok' && _careers && _careers.get(champion.id);
-  if (c && c.titles > 1) bits.push(`🏆 ${c.titles} titles`);
-  el('coMeta').textContent = bits.join(' · ');
-  const you = el('coYou');
-  if (followId != null && !mine) {
-    const st = followedStanding();
-    const e = eliminationInfo(followId);
-    you.textContent = st
-      ? e
-        ? `Your #${numOf(followId)} ${st.name} went out in ${e.label}${e.rank ? ` (${ordinal(e.rank)})` : ''} — it's back next tournament`
-        : `Your #${numOf(followId)} ${st.name} didn't get a race this time — it's back next tournament`
-      : '';
-    you.hidden = !you.textContent;
-  } else you.hidden = true;
-  ov.classList.toggle('mine', mine);
-  _champShownFor = model.tournamentId;
-  ov.hidden = false;
-  requestAnimationFrame(() => ov.classList.add('show'));
-  stopFireworks();
-  startFireworks(color);
-  renderPreRace();
-}
-function hideChampionCelebration(dismissed = true) {
-  const ov = el('champOverlay');
-  if (!ov || ov.hidden) return;
-  if (dismissed) markChampionSeen();
-  stopFireworks();
-  ov.classList.remove('show');
-  setTimeout(() => { ov.hidden = true; renderPreRace(); }, 500);
 }
 
 // ---- moments: survive / eliminated / wildcard ------------------------------------
@@ -2148,7 +2082,7 @@ function hideMoment() {
       if (b) {
         const act = b.dataset.act;
         hideMoment();
-        if (act === 'survivor') openPicker({ tab: 'alive' });
+        if (act === 'survivor') openPicker({ tab: 'alive', cheer: true });
         else if (act === 'replay') {
           const e2 = eliminationInfo(followId);
           if (e2 && e2.race) startReplayOf(e2.race);
@@ -2211,102 +2145,56 @@ function onRaceResult(race) {
   if (race.key === model.currentKey || (_replayRace && _replayRace.key === race.key)) resultAtMs = Date.now();
   // The race a camera target was picked for is over.
   if (camTargetId != null && race.key === model.currentKey) { camTargetId = null; syncCamUI(); }
-  if (followId == null) return;
-  const row = race.result.find((x) => x.marbleId === followId);
-  if (!row) return; // not our race
-  const tag = 'result:' + race.key;
-  if (momentSeen(tag)) return;
-  markMomentSeen(tag);
-  const rank = row.rank || race.result.indexOf(row) + 1;
-  const name = `#${numOf(followId)} ${marbleNameOf(followId)}`;
-  const remain = aliveCount();
-  const delay = 1800; // let the finish breathe (the podium is on screen)
-  if (race.roundKey === 'final') return; // the champion moment handles the final
-  if (rank === 1) {
-    setTimeout(() => showMoment({
-      tone: 'good',
-      kicker: `${raceLabel(race)} · won it`,
-      title: `${name} advances`,
-      sub: `Through to ${nextRoundName(race)}<span class="mo-count">${remain} marbles remain</span>`,
-      actions: [{ label: 'Keep watching', act: 'close', primary: true }],
-      holdMs: 7000,
-    }), delay);
-    return;
-  }
-  if (race.roundKey === 'semis' && rank === 2) {
-    setTimeout(() => showMoment({
-      tone: 'wait',
-      kicker: `${raceLabel(race)} · runner-up`,
-      title: `${name} finished 2nd`,
-      sub: `The fastest runner-up of the four semifinals takes the last place in the final<span class="mo-count">${row.timeSec != null ? row.timeSec.toFixed(2) + ' s' : 'Did not finish'} · decided when the other semifinals are done</span>`,
-      actions: [{ label: 'Keep watching', act: 'close', primary: true }],
-      holdMs: 7000,
-    }), delay);
-    return;
-  }
-  setTimeout(() => showMoment({
-    tone: 'bad',
-    kicker: raceLabel(race),
-    title: `${name} is out`,
-    sub: `Finished ${ordinal(rank)}${row.timeSec == null ? ' · did not finish' : ''} — it's back next tournament<span class="mo-count">${remain} marbles remain</span>`,
-    actions: [
-      { label: 'Pick a marble still racing', act: 'survivor', primary: true },
-      { label: 'Keep cheering', act: 'close' },
-    ],
-    holdMs: 12000,
-  }), delay);
+  // The winner's card, or the championship ceremony after the final
+  // (celebration.js). It also carries your marble's own result in that race.
+  celOnResult(race);
 }
-// A new round was drawn: resolve the wildcard story.
+// A new round was drawn. For the final that settles the wildcard: the fastest
+// semifinal runner-up is known only now, and is only named from here on.
 function onRoundBuilt(round) {
-  if (!round || followId == null) return;
-  if (round.key !== 'final') return;
-  const inFinal = round.races.some((r) => r.roster && r.roster.some((s) => s.marbleId === followId));
-  const road = roadFor(followId);
-  const lastSemi = road.filter((p) => p.race.roundKey === 'semis').pop();
-  if (!lastSemi || lastSemi.rank !== 2) return;
-  const tag = 'wildcard';
-  if (momentSeen(tag)) return;
-  markMomentSeen(tag);
+  if (!round || round.key !== 'final') return;
+  celRefreshResult(); // a semifinal card on screen is brought up to date
+  if (followId == null) return;
+  const st = CM.wildcardStatus(followId, celSemis(), celFinalRoster());
+  if (st.state !== 'confirmed' && st.state !== 'missed') return; // not a runner-up: nothing to resolve
+  resolveWildcardMoment(model.tournamentId, st.state, 0);
+}
+// The last semifinal's card normally tells your marble's wildcard news. This
+// is for a screen where no card will (no room for it, a replay on, a refresh).
+function resolveWildcardMoment(tid, state, tries) {
+  if (tid !== model.tournamentId || followId == null || momentSeen('wildcard')) return;
+  if (celCardTellsWildcard()) return markMomentSeen('wildcard');
+  // The last semifinal's result may still be on its way to this screen, and
+  // its card pauses before it shows: look again before speaking over it.
+  if ((_pendingResult && tries < 14) || tries < 4) {
+    setTimeout(() => resolveWildcardMoment(tid, state, tries + 1), 700);
+    return;
+  }
+  markMomentSeen('wildcard');
+  if (state === 'missed' && momentSeen('wc-out')) return; // already told it was out of the running
+  if (celResultActive() || cerActive() || isLiveNow()) return; // never over another celebration or a race
   const name = `#${numOf(followId)} ${marbleNameOf(followId)}`;
-  if (inFinal) {
+  if (state === 'confirmed') {
     showMoment({ tone: 'good', kicker: 'Wildcard', title: `${name} reaches the final`, sub: `Fastest runner-up of the semifinals<span class="mo-count">5 marbles remain</span>`, actions: [{ label: 'Keep watching', act: 'close', primary: true }], holdMs: 7000 });
   } else {
-    showMoment({ tone: 'bad', kicker: 'Wildcard missed', title: `${name} is out`, sub: `A faster runner-up took the last place in the final — it's back next tournament<span class="mo-count">5 marbles remain</span>`, actions: [{ label: 'Pick a marble still racing', act: 'survivor', primary: true }, { label: 'Keep cheering', act: 'close' }], holdMs: 12000 });
+    showMoment({ tone: 'bad', kicker: 'Wildcard missed', title: `${name} is out`, sub: `A faster runner-up took the last place in the final — it's back next tournament<span class="mo-count">5 marbles remain</span>`, actions: [{ label: 'Cheer for another racer', act: 'survivor', primary: true }, { label: 'Keep cheering', act: 'close' }], holdMs: 12000 });
   }
 }
 // A fresh tournament began: everyone's back in, including your marble.
 function onNewTournament() {
   hideMoment();
-  hideChampionCelebration(false);
+  celStopAll('new');
   picker.userTab = false; // the open picker goes back to following the lineups
+  // A stand-in was for the last tournament: your own marble is back.
+  if (_cheer) {
+    _cheer = null;
+    saveFollow();
+    if (followId !== homeId) { followId = homeId; refreshFollowUi(); }
+  }
   if (followId != null) {
     const st = followedStanding();
     if (st) showToast(`New tournament — #${numOf(followId)} ${st.name} is back in the field`, marbleColor(followId), followId, 4000);
   }
-}
-{
-  const ov = el('champOverlay');
-  const close = el('coClose');
-  if (close) close.addEventListener('click', hideChampionCelebration);
-  const share = el('coShare');
-  if (share)
-    share.addEventListener('click', async () => {
-      const c = model.champion;
-      const name = c ? `#${numOf(c.id)} ${c.name}` : 'A marble';
-      const text = `🏆 ${name} just won the 100-marble tournament on marblerun.fun!`;
-      const url = c ? `${location.origin}/gallery#${c.id}` : `${location.origin}/`;
-      try {
-        if (navigator.share) { await navigator.share({ title: 'marblerun.fun', text, url }); return; }
-      } catch { return; }
-      try {
-        await navigator.clipboard.writeText(`${text} ${url}`);
-        share.textContent = 'Copied to clipboard';
-      } catch {
-        share.textContent = url;
-      }
-      setTimeout(() => (share.textContent = 'Share the moment'), 2500);
-    });
-  if (ov) ov.addEventListener('click', (e) => { if (e.target === ov) hideChampionCelebration(); });
 }
 
 // Reflect the SERVER's paused state (admin-driven) in the viewer UI.
@@ -2337,6 +2225,7 @@ function onMessage(msg) {
       startedRaces.delete(race.key);
       renderAll();
       scheduleStart(race);
+      celRebudget(); // a celebration on screen is gone before this start
       submitClientSeed(race, msg.clientSeedWindow);
       break;
     }
@@ -2378,11 +2267,19 @@ function onMessage(msg) {
       // races"): mark it here so the card, the picker and the field agree.
       if (msg.champion) model.standings = model.standings.map((m) => (m.id === msg.champion.id ? { ...m, status: 'champion' } : m));
       model.currentKey = null;
+      if (msg.serverNow) clockOffset = msg.serverNow - Date.now();
+      model.completedAt = msg.completedAt ? toLocal(msg.completedAt) : Date.now();
+      model.nextAt = msg.nextAt ? toLocal(msg.nextAt) : null;
       resultAtMs = resultAtMs || Date.now();
       renderAll();
       loadChampions();
       loadCareers();
-      setTimeout(() => { if (model.champion) showChampionCelebration(model.champion); }, 2200);
+      // The ceremony began with the final's result; now the title is official
+      // and the time left is known. (A screen that had no result to start
+      // from begins here.)
+      cerRefresh();
+      cerBegin('late');
+      celRebudget();
       if (msg.champion) announce(`${msg.champion.name} is the tournament champion!`);
       break;
   }
@@ -2413,6 +2310,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const LOCAL_FAST = new URLSearchParams(location.search).has('fast');
 const LOCAL_LEAD_MS = LOCAL_FAST ? 800 : 10000;
 const LOCAL_GAP_MS = LOCAL_FAST ? 500 : 3000;
+const LOCAL_CHAMPION_HOLD_MS = 16200; // the champion's time on screen before the next local tournament
 
 function syncRounds(T) {
   model.rounds = T.rounds.map((r) => ({ key: r.key, title: r.title, idx: r.idx, races: r.races }));
@@ -2478,7 +2376,7 @@ async function startLocalTournament() {
     const seed = localForcedSeed != null ? localForcedSeed : (Date.now() ^ (n++ * 0x9e3779b1) ^ (Math.floor(performance.now()) * 0x2545f4914f)) >>> 0;
     localForcedSeed = null;
     const completed = await runLocalTournament(seed, () => localResetToken !== myToken);
-    if (localResetToken === myToken && completed) await sleep(14000);
+    if (localResetToken === myToken && completed) await sleep(LOCAL_CHAMPION_HOLD_MS);
   }
 }
 
@@ -2488,8 +2386,10 @@ async function runLocalTournament(seed, aborted) {
   const first = model.tournamentId == null;
   model.tournamentId = (model.tournamentId || 0) + 1;
   if (!first) onNewTournament();
-  else hideChampionCelebration(false);
+  else celStopAll('new');
   model.champion = null;
+  model.completedAt = null;
+  model.nextAt = null;
   startedRaces = new Set();
   builtTrack = null;
   syncRounds(T);
@@ -2522,10 +2422,14 @@ async function runLocalTournament(seed, aborted) {
   model.champion = T.champion ? { id: T.champion, name: T.marbleName(T.champion) } : null;
   model.currentKey = null;
   renderAll();
-  if (model.champion) {
-    flashOverlay('🏆 ' + model.champion.name);
-    await sleep(2200);
-    if (localResetToken === myTokenAtStart) showChampionCelebration(model.champion);
+  if (model.champion && localResetToken === myTokenAtStart) {
+    // The ceremony began with the final's result; it has until the next
+    // local tournament begins (LOCAL_CHAMPION_HOLD_MS from now).
+    model.completedAt = Date.now();
+    model.nextAt = model.completedAt + LOCAL_CHAMPION_HOLD_MS;
+    cerRefresh();
+    cerBegin('late');
+    celRebudget();
   }
   broadcastStatus();
   return true;
@@ -3529,6 +3433,7 @@ function renderStageFallback(prog) {
 
 // ---- pre-race actions ------------------------------------------------------
 if (el('watchLatestBtn')) el('watchLatestBtn').addEventListener('click', startLatestReplay);
+if (el('viewChampBtn')) el('viewChampBtn').addEventListener('click', () => cerReopenCard());
 if (el('replayExit')) el('replayExit').addEventListener('click', () => stopReplay(true));
 if (el('prClose')) el('prClose').addEventListener('click', () => setPreRaceMin(true));
 if (el('prMini')) el('prMini').addEventListener('click', () => setPreRaceMin(false));
@@ -3548,7 +3453,8 @@ document.addEventListener('keydown', (e) => {
   if (!el('pickerModal').hidden) closePicker();
   else if (!el('howModal').hidden) closeHow();
   else if (!el('moment').hidden) hideMoment();
-  else if (!el('champOverlay').hidden) hideChampionCelebration();
+  else if (cerActive()) cerEnd('skip');
+  else if (celResultActive()) celEndResult();
   else if (!el('camPop').hidden) closeCamPop();
   else if (!el('menuPop').hidden) closeMenu();
   else if (drawerOpen) closeDrawer();

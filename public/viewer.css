@@ -635,36 +635,187 @@ a.mrow:hover { background: var(--panel-3); }
 /* With the drawer open, the view controls step out from under it. */
 body.drawer-open .bottom-bar { right: calc(min(420px, 100vw) + 12px); }
 
-/* ---------- champion moment ---------- */
-.champ-overlay { position: fixed; inset: 0; z-index: 60; display: flex; align-items: flex-start; justify-content: center; overflow-y: auto; background: rgba(5, 7, 12, 0.9); opacity: 0; transition: opacity 0.5s ease; pointer-events: none; }
-.champ-overlay.show { opacity: 1; pointer-events: auto; }
-.champ-overlay canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
-.co-inner { position: relative; display: flex; flex-direction: column; align-items: center; gap: 12px; text-align: center; padding: 64px 20px 30px; margin: auto; }
-.co-kicker { font-size: 0.875rem; font-weight: 900; letter-spacing: 0.08em; text-transform: uppercase; color: var(--gold); }
-.co-ball {
-  --c1: #ffcf5c; --c2: #8a6a1c;
-  width: clamp(150px, 32vh, 280px); height: clamp(150px, 32vh, 280px); border-radius: 50%; position: relative;
-  background-size: calc(100% * var(--skin-zoom, 1)); background-position: center;
-  background-image: radial-gradient(circle at 33% 27%, rgba(255,255,255,0.95) 0%, rgba(255,255,255,0.4) 12%, rgba(255,255,255,0) 32%), radial-gradient(circle at 50% 42%, var(--c1) 0%, var(--c2) 100%);
-  box-shadow: inset -14px -22px 44px rgba(0, 0, 0, 0.4), 0 0 60px rgba(255, 207, 92, 0.25), 0 30px 70px rgba(0, 0, 0, 0.6);
-  animation: coPop 0.9s cubic-bezier(0.22, 1.5, 0.36, 1) 0.15s both;
+/* ---------- victory celebrations (celebration.js) ---------- */
+/* Overlays only: they never hold up a race, and a race starting clears them. */
+.cel { position: fixed; inset: 0; z-index: 57; pointer-events: none; display: flex; justify-content: center; align-items: flex-start; padding: calc(var(--top-h) + 14px) 12px calc(var(--bottom-h) + 22px + var(--safe-b)); }
+.cel[data-level='2'] { align-items: center; }
+.cel.low { align-items: flex-end; }
+.cel-confetti, .cer-confetti { position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.cel-card { position: relative; pointer-events: auto; width: max-content; max-width: min(520px, 100%); border-radius: 16px; background: var(--panel); border: 1px solid rgba(255, 207, 92, 0.6); box-shadow: 0 14px 44px rgba(0, 0, 0, 0.6), 0 0 0 4px rgba(255, 207, 92, 0.1); opacity: 0; transform: translateY(-14px) scale(0.96); transition: opacity 0.28s ease, transform 0.32s cubic-bezier(0.2, 1.3, 0.4, 1); }
+.cel.show .cel-card { opacity: 1; transform: none; }
+.cel-main { display: flex; align-items: center; gap: 14px; padding: 14px 44px 14px 16px; }
+.cel-txt { min-width: 0; }
+.cel-ball { --c: #ffcf5c; position: relative; display: inline-block; flex: none; width: 68px; height: 68px; border-radius: 50%; overflow: hidden; background: radial-gradient(circle at 33% 27%, rgba(255, 255, 255, 0.9) 0%, rgba(255, 255, 255, 0.3) 14%, rgba(255, 255, 255, 0) 34%), radial-gradient(circle at 50% 42%, var(--c) 0%, #0c0f16 135%); box-shadow: inset -4px -7px 14px rgba(0, 0, 0, 0.4), 0 4px 12px rgba(0, 0, 0, 0.5); }
+.cel-ball img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; transform: scale(var(--skin-zoom)); }
+.cel-ball.sm { width: 36px; height: 36px; }
+.cel-ball.xs { width: 24px; height: 24px; box-shadow: inset -2px -3px 6px rgba(0, 0, 0, 0.4); }
+.cel-ball.xl { width: clamp(108px, 21vh, 176px); height: clamp(108px, 21vh, 176px); box-shadow: inset -10px -16px 32px rgba(0, 0, 0, 0.4), 0 0 0 5px #f4bd3a, 0 0 0 7px #8a5a0c, 0 0 46px rgba(255, 207, 92, 0.35), 0 18px 40px rgba(0, 0, 0, 0.6); }
+.cel-art { position: relative; flex: none; padding-top: 14px; }
+.cel-crown { position: absolute; left: 50%; top: -7px; width: 46px; height: auto; transform: translateX(-50%) rotate(-7deg); filter: drop-shadow(0 3px 4px rgba(0, 0, 0, 0.5)); animation: celCrown 0.75s cubic-bezier(0.3, 1.25, 0.5, 1) 0.3s both; }
+@keyframes celCrown { 0% { opacity: 0; transform: translate(-50%, -46px) rotate(-30deg) scale(1.25); } 55% { opacity: 1; transform: translate(-50%, 4px) rotate(3deg); } 78% { transform: translate(-50%, -3px) rotate(-10deg); } 100% { opacity: 1; transform: translate(-50%, 0) rotate(-7deg); } }
+.cel-yours { display: inline-block; margin-bottom: 4px; padding: 3px 9px; border-radius: 999px; background: var(--live); color: #04140b; font-size: 0.75rem; font-weight: 900; letter-spacing: 0.04em; text-transform: uppercase; }
+.cel-kicker { font-size: 0.75rem; font-weight: 900; letter-spacing: 0.1em; text-transform: uppercase; color: var(--gold); }
+.cel-kicker span { margin-left: 8px; color: var(--muted); letter-spacing: 0.02em; font-weight: 700; text-transform: none; }
+.cel-head { font-size: clamp(1.25rem, 4.6vw, 1.75rem); font-weight: 900; letter-spacing: 0.03em; text-transform: uppercase; line-height: 1.05; color: #fff6dc; background: linear-gradient(100deg, #ffe9a3 0%, #f4bd3a 38%, #fff6d0 52%, #f4bd3a 66%, #ffe9a3 100%); background-size: 220% 100%; -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent; animation: celShine 2.6s linear infinite; }
+@keyframes celShine { from { background-position: 110% 0; } to { background-position: -110% 0; } }
+.cel-name { font-size: 1.125rem; font-weight: 900; color: #fff; line-height: 1.15; overflow-wrap: anywhere; }
+.cel-name b { color: var(--gold); font-variant-numeric: tabular-nums; }
+.cel-sub { font-size: 0.8125rem; font-weight: 700; color: var(--text); }
+.cel-count { font-size: 0.75rem; color: var(--muted); font-weight: 700; }
+.cel-count b { color: var(--text); font-variant-numeric: tabular-nums; }
+.cel-x { position: absolute; top: 6px; right: 6px; width: 32px; height: 32px; border: 0; border-radius: 50%; background: transparent; color: var(--muted); font-size: 0.875rem; cursor: pointer; }
+.cel-x:hover { background: var(--panel-2); color: var(--text); }
+/* Your marble's own result in that race. */
+.cel-fav { display: flex; align-items: center; gap: 10px; padding: 9px 12px; border-top: 1px solid var(--line); background: var(--panel-2); border-radius: 0 0 15px 15px; }
+.cel-fav-t { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.cel-fav-t b { font-size: 0.8125rem; color: var(--text); }
+.cel-fav-t small { font-size: 0.75rem; color: var(--muted); font-weight: 600; }
+.cel-fav.out .cel-fav-t b { color: var(--out); }
+.cel-fav .btn { flex: none; }
+/* Your marble won: louder. */
+.cel-card.mine { border-color: var(--live); box-shadow: 0 14px 44px rgba(0, 0, 0, 0.6), 0 0 0 4px rgba(53, 208, 127, 0.22), 0 0 46px rgba(53, 208, 127, 0.3); }
+.cel-card.mine:not(.still) { animation: celMine 1.1s ease-in-out 0.35s 2; }
+@keyframes celMine { 0%, 100% { box-shadow: 0 14px 44px rgba(0, 0, 0, 0.6), 0 0 0 4px rgba(53, 208, 127, 0.22), 0 0 46px rgba(53, 208, 127, 0.3); } 50% { box-shadow: 0 14px 44px rgba(0, 0, 0, 0.6), 0 0 0 9px rgba(53, 208, 127, 0.3), 0 0 80px rgba(53, 208, 127, 0.55); } }
+.cel-card.mine .cel-ball:not(.sm):not(.xs) { animation: celHop 0.55s ease-out 0.5s 2; }
+@keyframes celHop { 0%, 100% { transform: none; } 40% { transform: translateY(-9px) scale(1.04); } }
+
+/* Level 2: the semifinal winner. The marble turns in a window the game draws
+   into (a real hole in the card: its backing is the window's own shadow). */
+.cel-card.l2 { width: min(480px, 100%); border: 0; overflow: hidden; box-shadow: 0 0 0 200vmax rgba(5, 7, 12, 0.5), 0 24px 70px rgba(0, 0, 0, 0.7); }
+.cel-card.l2::before { content: ''; position: absolute; inset: 0; z-index: 3; padding: 4px; border-radius: inherit; pointer-events: none; background: linear-gradient(115deg, #b97a10, #ffe9a3, #f4bd3a, #fff6d0, #c98a14, #ffe9a3, #b97a10, #ffe9a3, #f4bd3a); background-size: 300% 300%; -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor; mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0); animation: celFrame 3.2s linear infinite; }
+@keyframes celFrame { from { background-position: 0% 0%; } to { background-position: 100% 100%; } }
+.cel-card.l2 .cel-main { flex-direction: column; text-align: center; padding: 26px 22px 16px; gap: 12px; }
+.cel-card.l2 .cel-txt { width: 100%; position: relative; z-index: 1; }
+#celFavSlot { position: relative; z-index: 1; }
+.cel-winwrap { position: relative; width: clamp(128px, 24vh, 184px); aspect-ratio: 1; }
+.cel-win { width: 100%; height: 100%; border-radius: 50%; overflow: hidden; background: radial-gradient(circle at 50% 40%, #3a2716, #120c08); }
+.cel-win img { width: 100%; height: 100%; object-fit: cover; transform: scale(var(--skin-zoom)); animation: celTurn 7s linear infinite; }
+.cel-win .cel-ball { width: 100%; height: 100%; }
+@keyframes celTurn { from { transform: scale(var(--skin-zoom)) rotate(0); } to { transform: scale(var(--skin-zoom)) rotate(360deg); } }
+.cel-card.has-3d { background: transparent; }
+.cel-card.has-3d .cel-win { background: transparent; box-shadow: 0 0 0 1200px var(--panel); }
+.cel-card.has-3d .cel-win > * { display: none; }
+.cel-ring { position: absolute; inset: -7px; border-radius: 50%; pointer-events: none; border: 5px solid #f4bd3a; box-shadow: 0 0 0 2px #8a5a0c, inset 0 0 0 2px #8a5a0c, 0 0 34px rgba(255, 207, 92, 0.45); }
+.cel-ring::after { content: ''; position: absolute; inset: -5px; border-radius: 50%; background: conic-gradient(from 0deg, rgba(255, 255, 255, 0) 0 78%, rgba(255, 255, 255, 0.95) 90%, rgba(255, 255, 255, 0) 100%); -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 6px), #000 calc(100% - 5px)); mask: radial-gradient(farthest-side, transparent calc(100% - 6px), #000 calc(100% - 5px)); animation: celSpin 2.4s linear infinite; }
+@keyframes celSpin { to { transform: rotate(360deg); } }
+.cel-badge { position: absolute; left: 50%; bottom: -12px; z-index: 2; transform: translateX(-50%); padding: 4px 12px; border-radius: 999px; white-space: nowrap; background: linear-gradient(180deg, #ffe9a3, #f4bd3a 60%, #d99a1c); color: #2a1a02; border: 2px solid #8a5a0c; font-size: 0.75rem; font-weight: 900; letter-spacing: 0.08em; text-transform: uppercase; box-shadow: 0 4px 10px rgba(0, 0, 0, 0.5); animation: celBadge 0.6s cubic-bezier(0.2, 1.6, 0.4, 1) 0.55s both; }
+@keyframes celBadge { from { opacity: 0; transform: translateX(-50%) scale(0.2) rotate(-12deg); } to { opacity: 1; transform: translateX(-50%) scale(1) rotate(0); } }
+.cel-fin { margin-top: 10px; text-align: left; }
+.cel-fin-h { font-size: 0.6875rem; font-weight: 900; letter-spacing: 0.1em; text-transform: uppercase; color: var(--muted); margin-bottom: 4px; }
+.cel-fin ul { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 4px 10px; }
+.cel-fin li { display: flex; align-items: center; gap: 7px; min-width: 0; min-height: 28px; font-size: 0.8125rem; font-weight: 700; color: var(--text); }
+.cel-fin li span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cel-fin li b { color: var(--gold); font-variant-numeric: tabular-nums; }
+.cel-fin li i { flex: none; font-style: normal; font-size: 0.625rem; font-weight: 900; letter-spacing: 0.06em; text-transform: uppercase; color: var(--info); border: 1px solid currentColor; border-radius: 999px; padding: 1px 6px; }
+.cel-fin li.tbd { color: var(--muted); font-weight: 600; }
+.cel-fin li.wc, .cel-fin li.tbd:last-child { grid-column: 1 / -1; }
+.cel-dot { flex: none; width: 24px; height: 24px; border-radius: 50%; border: 2px dashed var(--line); }
+.cel-fin li.new { animation: celNew 0.7s ease-out 0.7s both; }
+.cel-fin li.new.now { animation-delay: 0.05s; }
+@keyframes celNew { 0% { opacity: 0; transform: translateX(-10px); } 60% { opacity: 1; transform: none; color: #fff; } 100% { opacity: 1; } }
+.cel-ru { margin-top: 8px; padding: 7px 10px; border-radius: var(--radius-s); background: var(--panel-2); border: 1px solid var(--line); text-align: left; font-size: 0.75rem; color: var(--text); display: flex; flex-direction: column; gap: 1px; }
+.cel-ru small { color: var(--muted); font-weight: 600; font-size: 0.75rem; }
+.cel-ru.leading, .cel-ru.pending { border-color: rgba(255, 207, 92, 0.5); }
+.cel-ru.confirmed { border-color: var(--live); }
+.cel-ru.confirmed small { color: var(--live); }
+.cel-card.l2 .cel-fav { position: relative; z-index: 1; }
+.cel-card.still, .cel-card.still * , .cel-card.still::before { animation: none !important; }
+
+/* Level 3: the championship ceremony. The podium scene itself is drawn by
+   the game (in a scene of its own); here are the curtain, the captions and
+   the title card. */
+.cer { position: fixed; inset: 0; z-index: 60; pointer-events: none; display: flex; align-items: center; justify-content: center; padding: calc(var(--top-h) + 10px) 12px calc(14px + var(--safe-b)); background: rgba(8, 6, 4, 0); opacity: 0; transition: opacity 0.35s ease, background 0.45s ease; }
+.cer.show { opacity: 1; }
+.cer.carded { background: rgba(8, 6, 4, 0.58); pointer-events: auto; }
+.cer.card-only, .cer.solid { background: rgba(8, 6, 4, 0.93); pointer-events: auto; }
+.cer-curtain { position: fixed; inset: 0; background: radial-gradient(120% 90% at 50% 45%, #1c120a 0%, #060403 80%); opacity: 0; pointer-events: none; }
+.cer.card-only .cer-curtain { display: none; }
+/* Broadcast letterbox while the scene plays. */
+.cer.staging::before, .cer.staging::after { content: ''; position: fixed; left: 0; right: 0; height: 14vh; pointer-events: none; }
+.cer.staging::before { top: 0; background: linear-gradient(180deg, rgba(4, 3, 2, 0.85), rgba(4, 3, 2, 0)); }
+.cer.staging::after { bottom: 0; height: 30vh; background: linear-gradient(0deg, rgba(4, 3, 2, 0.9), rgba(4, 3, 2, 0)); }
+.cer-caption { position: fixed; left: 50%; bottom: calc(4.5vh + var(--safe-b)); z-index: 1; --cap: #ffcf5c; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-width: min(300px, 80vw); max-width: 92vw; padding: 10px 22px 12px 18px; border-left: 6px solid var(--cap); border-radius: 4px 12px 12px 4px; background: linear-gradient(90deg, rgba(10, 8, 6, 0.92), rgba(10, 8, 6, 0.72)); box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5); opacity: 0; transform: translateX(-50%) translateY(10px); pointer-events: none; }
+.cer-caption.show { animation: cerCap 0.45s cubic-bezier(0.2, 1, 0.3, 1) both; }
+@keyframes cerCap { from { opacity: 0; transform: translateX(-58%) translateY(0); } to { opacity: 1; transform: translateX(-50%) translateY(0); } }
+.cer-cap-k { font-size: 0.75rem; font-weight: 900; letter-spacing: 0.14em; text-transform: uppercase; color: var(--cap); }
+.cer-cap-t { font-size: clamp(1.25rem, 4.4vw, 2rem); font-weight: 900; color: #fff; line-height: 1.1; }
+.cer-cap-t b { color: var(--gold); font-variant-numeric: tabular-nums; margin-right: 4px; }
+.cer-caption.big { align-items: center; text-align: center; border-left: 0; border-radius: 14px; border: 2px solid var(--cap); padding: 12px 28px 14px; }
+.cer-caption.big .cer-cap-k { font-size: 0.9375rem; }
+.cer-caption.big .cer-cap-t { font-size: clamp(1.5rem, 6vw, 2.75rem); }
+.cer.carded .cer-caption { display: none; }
+.cer-skip { position: fixed; right: max(14px, var(--safe-r)); bottom: calc(14px + var(--safe-b)); z-index: 2; pointer-events: auto; min-height: 44px; background: rgba(20, 26, 38, 0.82); }
+.cer.carded .cer-skip, .cer.card-only .cer-skip { display: none; }
+.cer-card { position: relative; z-index: 2; pointer-events: auto; width: min(760px, 100%); max-height: 100%; overflow-y: auto; overscroll-behavior: contain; padding: 20px 22px 18px; border-radius: 18px; text-align: center; background: linear-gradient(180deg, rgba(38, 26, 16, 0.96), rgba(20, 15, 12, 0.97)); border: 2px solid #c9952a; box-shadow: 0 0 0 1px #5a3a08, 0 30px 80px rgba(0, 0, 0, 0.75), inset 0 1px 0 rgba(255, 233, 163, 0.25); animation: cerCard 0.55s cubic-bezier(0.2, 1.1, 0.3, 1) both; }
+@keyframes cerCard { from { opacity: 0; transform: translateY(26px) scale(0.96); } to { opacity: 1; transform: none; } }
+.cer-kicker { font-size: 0.8125rem; font-weight: 900; letter-spacing: 0.22em; text-transform: uppercase; color: var(--gold); }
+.cer-yours { display: inline-block; margin-top: 8px; padding: 5px 14px; border-radius: 999px; background: var(--live); color: #04140b; font-size: 0.875rem; font-weight: 900; letter-spacing: 0.05em; text-transform: uppercase; animation: cerYours 1.2s ease-in-out infinite; }
+@keyframes cerYours { 0%, 100% { box-shadow: 0 0 0 0 rgba(53, 208, 127, 0.5); } 50% { box-shadow: 0 0 0 9px rgba(53, 208, 127, 0); } }
+.cer-title { margin: 6px 0 0; font-size: clamp(1.75rem, 7vw, 3.25rem); font-weight: 900; letter-spacing: 0.06em; text-transform: uppercase; line-height: 1; color: #fff6dc; background: linear-gradient(100deg, #ffe9a3 0%, #f4bd3a 36%, #fff8dc 50%, #f4bd3a 64%, #ffe9a3 100%); background-size: 220% 100%; -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent; animation: celShine 3.4s linear infinite; }
+.cer-hero { display: flex; align-items: center; justify-content: center; gap: clamp(14px, 4vw, 30px); margin: 12px 0 14px; text-align: left; }
+.cer-art { --crown: clamp(58px, 10.5vh, 92px); position: relative; flex: none; margin-top: calc(var(--crown) * 0.52); }
+.cer-art .cel-crown { width: var(--crown); top: calc(var(--crown) * -0.5); z-index: 2; animation: celCrown 0.9s cubic-bezier(0.3, 1.25, 0.5, 1) 0.35s both; }
+.cer-art .cel-ball { z-index: 1; display: block; }
+.cer-rays { position: absolute; left: 50%; top: 50%; width: 230%; aspect-ratio: 1; transform: translate(-50%, -50%); border-radius: 50%; pointer-events: none; background: repeating-conic-gradient(from 0deg, rgba(255, 207, 92, 0.2) 0 9deg, rgba(255, 207, 92, 0) 9deg 22.5deg); -webkit-mask: radial-gradient(closest-side, #000 30%, transparent 100%); mask: radial-gradient(closest-side, #000 30%, transparent 100%); animation: cerRays 26s linear infinite; }
+@keyframes cerRays { to { transform: translate(-50%, -50%) rotate(360deg); } }
+.cer.mine .cer-rays { background: repeating-conic-gradient(from 0deg, rgba(255, 207, 92, 0.34) 0 9deg, rgba(53, 208, 127, 0.14) 9deg 22.5deg); animation-duration: 12s; }
+.cer.mine .cer-art .cel-ball { animation: cerChampHop 1.5s ease-in-out 0.9s 3; }
+@keyframes cerChampHop { 0%, 100% { transform: none; } 30% { transform: translateY(-12px) rotate(-5deg); } 60% { transform: translateY(0) rotate(4deg); } }
+.cer-who { position: relative; min-width: 0; }
+.cer-num { font-size: clamp(1.5rem, 5vw, 2.5rem); font-weight: 900; color: var(--gold); line-height: 1; font-variant-numeric: tabular-nums; }
+.cer-name { font-size: clamp(1.625rem, 6vw, 3rem); font-weight: 900; color: #fff; line-height: 1.05; overflow-wrap: anywhere; }
+.cer-titles { display: inline-block; margin-top: 8px; padding: 4px 12px; border-radius: 999px; background: rgba(255, 207, 92, 0.14); border: 1px solid rgba(255, 207, 92, 0.5); color: #ffe9a3; font-size: 0.875rem; font-weight: 800; }
+.cer-cols { position: relative; display: grid; grid-template-columns: 1fr 1fr; gap: 12px; text-align: left; }
+.cer-sec { min-width: 0; padding: 10px 12px; border-radius: var(--radius); background: rgba(0, 0, 0, 0.28); border: 1px solid rgba(201, 149, 42, 0.3); }
+.cer-sec h3 { margin: 0 0 6px; font-size: 0.6875rem; font-weight: 900; letter-spacing: 0.12em; text-transform: uppercase; color: #d9c7a3; }
+.cer-sec h3.cer-h2 { margin-top: 12px; }
+.cer-order, .cer-road { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 3px; }
+.cer-order li, .cer-road li { display: flex; align-items: center; gap: 8px; min-height: 28px; font-size: 0.8125rem; font-weight: 700; color: var(--text); }
+.cer-pos { flex: none; width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; background: var(--panel-3); font-size: 0.6875rem; font-weight: 900; font-variant-numeric: tabular-nums; }
+.cer-order li.first .cer-pos { background: var(--gold); color: var(--gold-ink); }
+.cer-order li.first { color: #fff; }
+.cer-order li.yours { color: var(--live); }
+.cer-on { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cer-on b { color: var(--gold); font-variant-numeric: tabular-nums; }
+.cer-time { flex: none; margin-left: auto; color: var(--muted); font-size: 0.75rem; font-variant-numeric: tabular-nums; }
+.cer-rl { flex: 1; min-width: 0; color: #d9c7a3; }
+.cer-road b { color: var(--gold); }
+.cer-road i { font-style: normal; font-size: 0.625rem; font-weight: 900; letter-spacing: 0.06em; text-transform: uppercase; color: var(--info); }
+.cer-stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+.cer-stat { display: flex; flex-direction: column; align-items: center; padding: 6px 2px; border-radius: var(--radius-s); background: rgba(255, 255, 255, 0.05); }
+.cer-stat b { font-size: 1.125rem; font-weight: 900; color: var(--gold); line-height: 1.1; font-variant-numeric: tabular-nums; }
+.cer-stat span { font-size: 0.625rem; font-weight: 800; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); text-align: center; }
+.cer-stats.mine .cer-stat { background: rgba(53, 208, 127, 0.1); }
+.cer-witness { margin-top: 10px; font-size: 0.8125rem; font-weight: 700; color: var(--live); }
+.cer-fav { margin-top: 10px; border: 1px solid var(--line); border-radius: var(--radius); text-align: left; }
+.cer-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; margin-top: 14px; }
+.cer-actions .btn { min-height: 44px; }
+/* The site's own controls step aside for the ceremony. */
+body.cer-on .bottom-bar, body.cer-on .race-board, body.cer-on .prerace, body.cer-on .hero, body.cer-on .pick-card, body.cer-on .race-toast, body.cer-on .replay-chip { visibility: hidden; }
+.cel-preview-tag { position: fixed; top: calc(var(--top-h) + 8px); left: max(10px, var(--safe-l)); z-index: 80; padding: 3px 10px; border-radius: 999px; background: #ff5d8f; color: #fff; font-size: 0.6875rem; font-weight: 900; letter-spacing: 0.06em; text-transform: uppercase; pointer-events: none; }
+.cel-dev { position: fixed; left: 10px; bottom: 10px; z-index: 90; max-width: min(560px, calc(100vw - 20px)); padding: 8px 10px; border-radius: 10px; background: rgba(12, 14, 20, 0.94); border: 1px dashed #ff5d8f; color: var(--text); font-size: 0.75rem; display: flex; flex-direction: column; gap: 5px; }
+.cel-dev div { display: none; flex-wrap: wrap; gap: 4px; }
+.cel-dev.open div { display: flex; }
+.cel-dev:not(.open) { padding: 0; border-style: solid; }
+.cel-dev:not(.open) .cel-dev-h { border: 0; background: transparent; }
+.cel-dev button { min-height: 28px; padding: 0 8px; border-radius: 6px; border: 1px solid var(--line); background: var(--panel-2); color: var(--text); font: inherit; font-weight: 700; cursor: pointer; }
+.cel-dev button:hover { background: var(--panel-3); }
+@media (max-width: 640px) {
+  .cel-main { padding: 12px 40px 12px 12px; gap: 11px; }
+  .cel-fav { flex-wrap: wrap; }
+  .cel-fav .btn { min-height: 44px; width: 100%; }
+  .cel-card.l2 .cel-main { padding: 22px 14px 12px; }
+  .cer { padding: calc(var(--top-h) + 6px) 8px calc(8px + var(--safe-b)); }
+  .cer-card { padding: 16px 12px 14px; }
+  .cer-hero { flex-direction: column; text-align: center; gap: 8px; margin: 8px 0 10px; }
+  .cer-cols { grid-template-columns: 1fr; }
+  .cer-actions .btn { flex: 1 1 46%; }
+  .cer-caption { bottom: calc(76px + var(--safe-b)); }
 }
-.co-ball .co-shine { position: absolute; inset: 0; border-radius: 50%; background: radial-gradient(circle at 33% 27%, rgba(255,255,255,0.85) 0%, rgba(255,255,255,0.3) 12%, rgba(255,255,255,0) 34%), radial-gradient(circle at 50% 115%, rgba(0,0,0,0.35) 0%, rgba(0,0,0,0) 45%); pointer-events: none; }
-.co-num { font-size: clamp(1.5rem, 5vw, 3rem); font-weight: 900; color: var(--gold); line-height: 1; font-variant-numeric: tabular-nums; }
-.co-name { font-size: clamp(1.75rem, 6vw, 3.5rem); font-weight: 900; color: #fff; line-height: 1.05; }
-.champ-overlay.mine .co-kicker { color: var(--live); }
-.co-path { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: center; margin-top: 4px; }
-.co-step { display: flex; flex-direction: column; align-items: center; min-width: 74px; padding: 7px 10px; border-radius: var(--radius-s); background: var(--panel-2); border: 1px solid var(--line); }
-.co-step i { font-style: normal; font-size: 0.6875rem; color: var(--muted); font-weight: 800; }
-.co-step b { font-size: 1rem; font-weight: 900; color: var(--gold); line-height: 1.2; }
-.co-step small { font-size: 0.6875rem; color: var(--muted); }
-.co-step small:empty { display: none; }
-.co-arrow { color: var(--line); font-size: 1.125rem; font-weight: 900; }
-.co-meta { font-size: 0.8125rem; color: var(--muted); font-weight: 600; }
-.co-you { font-size: 0.8125rem; color: var(--text); font-weight: 700; padding: 8px 14px; border-radius: 999px; background: var(--panel-2); border: 1px solid var(--line); }
-.co-actions { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; margin-top: 6px; }
-.co-close { position: absolute; top: 16px; right: 16px; }
-@keyframes coPop { 0% { transform: scale(0.1); opacity: 0; } 100% { transform: scale(1); opacity: 1; } }
+@media (pointer: coarse) {
+  .cel-x { width: 44px; height: 44px; top: 0; right: 0; }
+  .cel-fav .btn { min-height: 44px; }
+}
 
 /* ---------- no-JS ---------- */
 .noscript-note { position: fixed; top: 70px; left: 50%; transform: translateX(-50%); z-index: 100; width: min(640px, 92vw); padding: 14px 18px; border-radius: var(--radius); background: var(--panel); border: 1px solid var(--line); box-shadow: var(--shadow); }
@@ -773,12 +924,13 @@ body.drawer-open .bottom-bar { right: calc(min(420px, 100vw) + 12px); }
 
 /* ---------- reduced motion ---------- */
 @media (prefers-reduced-motion: reduce) {
-  .li-dot, .pk-live, .spinner, .skeleton, .hero, .pr-card, .drawer, .co-ball, .ss-bar.indeterminate .ss-fill { animation: none !important; }
+  .li-dot, .pk-live, .spinner, .skeleton, .hero, .pr-card, .drawer, .ss-bar.indeterminate .ss-fill { animation: none !important; }
+  .cel *, .cel *::before, .cel *::after, .cer *, .cer *::before, .cer *::after { animation: none !important; }
   .fc, .fc-sw, .hp-m, .pick-card { transition: none; }
   .fc:hover, .hp-m:hover { transform: none; }
   .fc:hover .fc-sw { transform: none; }
   .ss-loading { transition: none; }
-  .cd-fg, .race-toast, .moment, .champ-overlay { transition: none; }
+  .cd-fg, .race-toast, .moment, .cel-card, .cer { transition: none; }
 }
 
 /* ---------- touch targets ---------- */
