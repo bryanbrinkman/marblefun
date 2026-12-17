@@ -95,6 +95,9 @@ function buildConfig() {
     // After a failed simulator launch, wait this long before the next try;
     // two failures in a row exit the process for a clean machine restart.
     watchdogLaunchBackoffMs: envInt('WATCHDOG_LAUNCH_BACKOFF_MS', 2 * 60 * 1000),
+    // Carry an unfinished tournament on after a restart (deploy, crash)
+    // instead of starting a new one. RESUME_TOURNAMENT=0 turns it off.
+    resumeTournament: process.env.RESUME_TOURNAMENT !== '0',
     // Test hook: make the boot-time simulator launch fail once, to exercise
     // the watchdog's recovery of a server that came up without a simulator.
     simBootFailOnce: process.env.SIM_BOOT_FAIL_ONCE === '1',
@@ -768,23 +771,14 @@ async function main() {
     // the intermission, then start the next one with a fresh seed — forever.
     // The first tournament uses the configured masterSeed. Assigned to the
     // outer `startTournament` so the admin API can restart/reset.
-    startTournament = (masterSeed) => {
-      // The tournament id is mixed into every seed derivation, so the DB row
-      // (which assigns the id) comes first; the commitment is persisted with it
-      // so a finished tournament stays verifiable across restarts.
-      const masterBuf = toMasterBuf(masterSeed);
-      const commitment = makeCommitment(masterBuf);
-      const tournamentId = db.createTournament({
-        masterSeed: masterBuf.readUInt32BE(0) >>> 0, // legacy uint32 view
-        masterSeedHex: masterBuf.toString('hex'),
-        commit: commitment.commit,
-        commitSalt: commitment.salt,
-        createdAt: Date.now(),
-      });
-      tournament = new Tournament(masterBuf, tournamentId);
-      db.insertMarbles(tournamentId, tournament.marbles);
-      scheduler = new Scheduler({
-        tournament,
+    // Wire a tournament to a scheduler and set it going. With `rows` (its
+    // saved races) it is one a previous process left unfinished: the scheduler
+    // checks the record and carries on from it, or throws — before anything
+    // is replaced — if this build would not have produced that record.
+    const runTournament = ({ tournamentId, masterBuf, commitment, rows = null }) => {
+      const t = new Tournament(masterBuf, tournamentId);
+      const s = new Scheduler({
+        tournament: t,
         db,
         simulator,
         tournamentId,
@@ -805,25 +799,73 @@ async function main() {
           },
         },
       });
+      const restored = rows ? s.restore(rows) : null;
+      tournament = t;
+      scheduler = s;
       // start() broadcasts a fresh snapshot, so connected viewers reset to the
       // new bracket automatically.
-      scheduler.start();
+      s.start();
+      return restored;
+    };
+    startTournament = (masterSeed) => {
+      // Whatever is still 'running' is being replaced (an admin restart, or a
+      // tournament a boot could not pick back up): record it as cut short so
+      // the archive can say so rather than skipping the number.
+      const cut = db.abandonStale(Date.now());
+      if (cut) console.log(`[server] ${cut} unfinished tournament(s) marked as cut short (no champion)`);
+      // The tournament id is mixed into every seed derivation, so the DB row
+      // (which assigns the id) comes first; the commitment is persisted with it
+      // so a finished tournament stays verifiable across restarts.
+      const masterBuf = toMasterBuf(masterSeed);
+      const commitment = makeCommitment(masterBuf);
+      const tournamentId = db.createTournament({
+        masterSeed: masterBuf.readUInt32BE(0) >>> 0, // legacy uint32 view
+        masterSeedHex: masterBuf.toString('hex'),
+        commit: commitment.commit,
+        commitSalt: commitment.salt,
+        createdAt: Date.now(),
+      });
+      db.insertMarbles(tournamentId, new Tournament(masterBuf, tournamentId).marbles);
+      runTournament({ tournamentId, masterBuf, commitment });
+    };
+    // A deploy or a crash stops the process mid-tournament. Everything needed
+    // to carry on is in the database (the seed, its commitment, every race and
+    // result), so the next boot picks the newest unfinished tournament back up
+    // where it stopped rather than throwing it away. RESUME_TOURNAMENT=0 turns
+    // this off. Returns true when a tournament was resumed.
+    const resumeTournament = () => {
+      if (!cfg.resumeTournament) return false;
+      const row = db.unfinishedTournaments()[0];
+      if (!row) return false;
+      try {
+        if (!row.master_seed_hex || !row.commit_hash || !row.commit_salt) throw new Error('its seed or commitment was not saved');
+        const info = runTournament({
+          tournamentId: row.id,
+          masterBuf: toMasterBuf(row.master_seed_hex),
+          commitment: { commit: row.commit_hash, salt: row.commit_salt },
+          rows: db.getRaces(row.id),
+        });
+        db.abandonStale(Date.now(), row.id); // older leftovers, if any
+        console.log(
+          `[server] resumed tournament ${row.id}: ${info.done} of ${info.total} drawn races already run` +
+            (info.inFlight ? `, ${info.inFlight} was underway and keeps its seed` : '')
+        );
+        return true;
+      } catch (e) {
+        console.error(`[server] could not resume tournament ${row.id} (${(e && e.message) || e}) — starting a fresh one`);
+        return false;
+      }
     };
     // MASTER_SEED seeds the very first tournament of a fresh database. After
-    // that every tournament — including the one started by a restart or a
-    // deploy — gets a fresh random seed. Without this, each deploy replayed the
-    // identical 424242 tournament: same bracket, same champion, and the
-    // history page filled with duplicate "titles".
+    // that every new tournament gets a fresh random seed. Without this, each
+    // deploy replayed the identical 424242 tournament: same bracket, same
+    // champion, and the history page filled with duplicate "titles".
     const bootTournament = () => {
+      if (resumeTournament()) return;
       const priorTournaments = db.statsSummary().tournaments;
       const firstSeed = priorTournaments > 0 ? randomSeed() : cfg.masterSeed;
       if (priorTournaments > 0)
         console.log(`[server] ${priorTournaments} tournament(s) on record — starting a fresh one with a random 256-bit seed`);
-      // Whatever was 'running' when the previous process died was cut short
-      // (a deploy, a restart); record that so the archive can say so rather
-      // than skipping the number.
-      const cut = db.abandonStale(Date.now());
-      if (cut) console.log(`[server] ${cut} unfinished tournament(s) marked as cut short (no champion)`);
       startTournament(firstSeed);
     };
 

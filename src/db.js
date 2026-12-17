@@ -307,16 +307,37 @@ class DB {
       }));
   }
 
-  // A tournament that was still 'running' when the server came back up was
-  // cut short (a deploy or restart; the scheduler never resumes one) — it can
-  // never be completed, so mark it as such instead of leaving it 'running'
-  // forever. Its finished races stay on the record; it just has no champion.
-  // Returns how many were marked.
-  abandonStale(now = Date.now()) {
+  // A tournament still 'running' that the server is not going to finish: one
+  // a restart could not pick back up (see scheduler.restore), or one replaced
+  // by a new tournament. It can never be completed, so mark it as cut short
+  // instead of leaving it 'running' forever. Its finished races stay on the
+  // record; it just has no champion. `exceptId` is the tournament being
+  // carried on. Returns how many were marked.
+  abandonStale(now = Date.now(), exceptId = null) {
     const info = this.db
-      .prepare(`UPDATE tournaments SET status='abandoned', completed_at=? WHERE status='running'`)
-      .run(now);
+      .prepare(`UPDATE tournaments SET status='abandoned', completed_at=? WHERE status='running' AND id IS NOT ?`)
+      .run(now, exceptId);
     return Number(info.changes);
+  }
+
+  // Tournaments a previous process left unfinished, newest first.
+  unfinishedTournaments() {
+    return this.db.prepare(`SELECT * FROM tournaments WHERE status='running' ORDER BY id DESC`).all();
+  }
+
+  // Put a race that never produced a result back to how it was drawn: no
+  // start time, no seeds, the first course candidate. Used when a restart
+  // picks a tournament back up — such a race is announced afresh.
+  resetRace(raceId, trackSeed) {
+    this.db
+      .prepare(
+        `UPDATE races SET status='pending', track_seed=?, track_attempt=NULL, race_seed=0,
+                          scheduled_start=NULL, announced_at=NULL, started_at=NULL,
+                          public_contribution=NULL, public_source=NULL, client_seeds=NULL, beacon=NULL
+          WHERE id=?`
+      )
+      .run(trackSeed, raceId);
+    this.db.prepare(`DELETE FROM results WHERE race_id=?`).run(raceId);
   }
 
   // How much of the archive exists: completed tournaments (the ones with a

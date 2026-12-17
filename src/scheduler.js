@@ -9,6 +9,15 @@ const {
 } = require('./seeds');
 const { fetchBeacon } = require('./beacon');
 
+function safeJson(text, fallback) {
+  if (text == null) return fallback;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return fallback;
+  }
+}
+
 // =========================================================
 // Scheduler — drives the tournament on a live timeline
 // =========================================================
@@ -70,6 +79,7 @@ class Scheduler {
     this._idle = false; // true when paused and waiting between races
     this.current = null; // { raceKey, phase, scheduledStart }
     this._persistedRounds = new Set();
+    this._resume = null; // a restored race that was underway (see restore)
     // Fairness commitment for THIS tournament's master seed.
     const c = this.cfg.commit || makeCommitment(this.t.masterSeedBuf);
     this.commit = c.commit;
@@ -188,11 +198,113 @@ class Scheduler {
     }
   }
 
+  // Pick a tournament back up from what a previous process saved (a deploy or
+  // a crash stopped it mid-way). `rows` is db.getRaces(tournamentId). The
+  // bracket is re-drawn from the master seed and every saved race is checked
+  // against it, so a record this build would not have produced is refused
+  // (throws, before anything is written) and the host starts a fresh
+  // tournament instead. Finished races keep their results. A race whose gate
+  // had already opened keeps its seed — its outcome was fixed and published
+  // at that moment, and a restart must not re-roll it — and is revealed as
+  // soon as its running time has passed. Anything else is announced afresh.
+  // Call before start(). Returns { done, inFlight, total }.
+  restore(rows) {
+    const byKey = new Map(rows.map((r) => [r.race_key, r]));
+    const toInsert = [];
+    const toReset = [];
+    const rounds = [];
+    let done = 0;
+    for (;;) {
+      const round = this.t.rounds[this.t.rounds.length - 1];
+      rounds.push(round);
+      for (const race of round.races) {
+        const row = byKey.get(race.key);
+        if (!row) {
+          toInsert.push(race); // drawn, but the process died before writing it
+          continue;
+        }
+        byKey.delete(race.key);
+        const same =
+          row.roster.length === race.roster.length &&
+          race.roster.every((s, i) => row.roster[i].slot === s.slot && row.roster[i].marble_id === s.marbleId && row.roster[i].lane === s.lane);
+        if (!same) throw new Error(`the saved line-up of ${race.key} is not the one this seed draws`);
+        race.dbId = row.id;
+        race.status = 'pending';
+        race.courseGen = row.course_gen == null ? 1 : row.course_gen;
+        if (row.status === 'done' && row.result.length === race.roster.length) {
+          race.trackSeed = row.track_seed;
+          race.trackAttempt = row.track_attempt || 0;
+          race.raceSeed = row.race_seed;
+          race.publicContribution = row.public_contribution || undefined;
+          race.publicSource = row.public_source || undefined;
+          race.clientSeeds = safeJson(row.client_seeds, []);
+          race.beacon = safeJson(row.beacon, null);
+          race.scheduledStart = row.scheduled_start || null;
+          race.startedAt = row.started_at || null;
+          this.t.applyResult(
+            race,
+            row.result.map((x) => ({ slot: x.slot, marbleId: x.marble_id, marbleName: x.marble_name, lane: x.lane, color: x.color, timeSec: x.time_sec }))
+          );
+          race.status = 'done';
+          done++;
+        } else {
+          race._saved = row;
+        }
+      }
+      if (!this.t.roundComplete(round.idx) || !this.t.advance()) break;
+    }
+    if (byKey.size) throw new Error(`saved races this bracket does not have: ${[...byKey.keys()].slice(0, 3).join(', ')}`);
+
+    // Only the race that was up next can have been underway.
+    const next = this.t.nextPendingRace();
+    let inFlight = null;
+    for (const race of this.t.allRaces()) {
+      const row = race._saved;
+      if (!row) continue;
+      delete race._saved;
+      let live = false;
+      if (race === next && row.status === 'running' && row.started_at && /^[0-9a-f]{64}$/.test(row.public_contribution || '')) {
+        live = raceSeedFor(this.t.masterSeedBuf, this.tournamentId, race.key, row.public_contribution) === row.race_seed;
+      }
+      if (!live) {
+        toReset.push(race);
+        continue;
+      }
+      race.trackSeed = row.track_seed;
+      race.trackAttempt = row.track_attempt || 0;
+      race.raceSeed = row.race_seed;
+      race.publicContribution = row.public_contribution;
+      race.publicSource = row.public_source || undefined;
+      race.clientSeeds = safeJson(row.client_seeds, []);
+      race.beacon = safeJson(row.beacon, null);
+      race.scheduledStart = row.scheduled_start || row.started_at;
+      race.startedAt = row.started_at;
+      race.status = 'running';
+      inFlight = race;
+    }
+
+    // The record checks out — now bring the database in line with it.
+    for (const race of toReset) this.db.resetRace(race.dbId, race.trackSeed);
+    for (const race of toInsert) {
+      race.dbId = this.db.insertRace(this.tournamentId, race);
+      race.status = 'pending';
+    }
+    for (const round of rounds) this._persistedRounds.add(round.key);
+    this._resume = inFlight;
+    if (inFlight) this.current = { raceKey: inFlight.key, phase: 'running', scheduledStart: inFlight.scheduledStart };
+    return { done, inFlight: inFlight ? inFlight.key : null, total: this.t.allRaces().length };
+  }
+
   start() {
     this._persistNewRounds();
     this.broadcast(this.snapshot());
     this.lastProgressAt = this.now();
-    this._runNext();
+    const live = this._resume;
+    this._resume = null;
+    // A restored race that was already underway: work out its result (same
+    // seed, so the same race the viewers were watching) and carry on from it.
+    if (live) this._computeAndReveal(live, 1);
+    else this._runNext();
   }
 
   stop() {
