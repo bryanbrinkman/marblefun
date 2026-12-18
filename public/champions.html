@@ -194,6 +194,7 @@
 </main>
 
 <script src="/tournament-core.js"></script>
+<script src="/marble-search.js"></script>
 <script>
 (function () {
   'use strict';
@@ -202,7 +203,30 @@
   const nameFor = window.TournamentCore.Tournament.marbleNameFor;
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
   const ordinal = (n) => { const t = n % 100; return n + (t >= 11 && t <= 13 ? 'th' : { 1: 'st', 2: 'nd', 3: 'rd' }[n % 10] || 'th'); };
-  const fmtDate = (ms) => (ms ? new Date(ms).toLocaleString(undefined, { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' }) : '');
+  // Every time on this page is the visitor's own: local time, with the zone
+  // named, and the UTC reading as a tooltip. The server renders <time> in UTC
+  // (it cannot know the zone); localizeTimes() turns those over as soon as
+  // this script runs, so server-rendered and freshly loaded rows never show
+  // two different clocks.
+  const DATE_FMT = { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' };
+  const utcText = (d) => d.toLocaleString('en-US', Object.assign({ timeZone: 'UTC' }, DATE_FMT)) + ' UTC';
+  function localText(d) {
+    try { return d.toLocaleString(undefined, Object.assign({ timeZoneName: 'short' }, DATE_FMT)); } catch { return d.toLocaleString(); }
+  }
+  const fmtDate = (ms) => {
+    if (!ms) return '';
+    const d = new Date(ms);
+    if (isNaN(d)) return '';
+    return `<time datetime="${d.toISOString()}" title="${esc(utcText(d))}">${esc(localText(d))}</time>`;
+  };
+  function localizeTimes(root) {
+    for (const t of (root || document).querySelectorAll('time[datetime]')) {
+      const d = new Date(t.getAttribute('datetime'));
+      if (isNaN(d)) continue;
+      t.textContent = localText(d);
+      t.title = utcText(d);
+    }
+  }
   const fmtN = (n) => Number(n || 0).toLocaleString();
   const PAGE = 40;
 
@@ -314,16 +338,14 @@
     try { history.replaceState(null, '', location.pathname + (qs ? '?' + qs : '')); } catch {}
   }
   const filtered = () => !!(state.q || state.since || state.t);
-  // A query names marbles: "#12" / "12" → that number, otherwise every marble
-  // whose name contains the text. null = no name filter; [] = nothing matches.
+  // A query names marbles by the shared rule (marble-search.js, the same one
+  // the picker and the gallery use): "#12" / "12" → that number exactly,
+  // otherwise every marble whose name contains the text.
+  // null = no name filter; [] = nothing matches.
+  const ALL_IDS = Array.from({ length: 100 }, (_, i) => i + 1);
   function marbleIdsFor(q) {
-    const s = q.trim().toLowerCase();
-    if (!s) return null;
-    const m = /^#?(\d{1,3})$/.exec(s);
-    if (m) { const n = parseInt(m[1], 10); return n >= 1 && n <= 100 ? [n] : []; }
-    const ids = [];
-    for (let i = 1; i <= 100; i++) if (nameFor(i).toLowerCase().includes(s)) ids.push(i);
-    return ids;
+    if (MarbleSearch.parse(q).empty) return null;
+    return MarbleSearch.filter(ALL_IDS, q, { id: (i) => i, name: (i) => nameFor(i) });
   }
   function queryUrl(before) {
     const p = new URLSearchParams();
@@ -459,6 +481,7 @@
   $('loadMore').addEventListener('click', () => { if (!state.loading && state.hasMore) { state.loading = true; renderArchive(); loadArchive({ append: true }); } });
 
   async function load() {
+    localizeTimes(); // the server's UTC times, in this visitor's timezone, before anything loads
     readUrl();
     const [h, m] = await Promise.all([
       fetch('/api/hall-of-fame', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).catch(() => null),

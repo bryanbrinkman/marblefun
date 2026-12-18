@@ -594,16 +594,21 @@ let _careers = null; // Map(id -> {races, wins, podiums, titles})
 let _careersState = 'idle'; // idle | loading | ok | error
 let _careersAt = 0;
 let _careersDataAt = 0; // when the record on hand was asked for (0: none yet)
+let _careersSeq = 0; // requests made
+let _careersShown = 0; // the request whose answer is on screen
 async function loadCareers() {
   // A refresh keeps showing the record it already has while the new one loads.
   if (!_careers) _careersState = 'loading';
   const askedAt = Date.now();
+  const seq = ++_careersSeq;
   _careersAt = askedAt;
   try {
     const r = await fetch('/api/careers', { cache: 'no-store' });
     if (!r.ok) throw new Error('HTTP ' + r.status);
     const d = await r.json();
+    if (seq < _careersShown) return; // an answer to an older question: the newer one stays
     if (d && Array.isArray(d.careers)) {
+      _careersShown = seq;
       _careers = new Map(d.careers.map((c) => [c.id, c]));
       _careersState = 'ok';
       _careersDataAt = askedAt;
@@ -614,6 +619,23 @@ async function loadCareers() {
   renderMyMarble();
   renderPicker();
   cerRefresh(); // a champion's title card shows its record
+  if (_careersAgain) { _careersAgain = false; refreshCareersSoon(0); } // a result landed while this was loading
+}
+// Lifetime records are the server's sum over stored results — never added up
+// here — so asking again can only bring this screen level, not count a
+// result twice. One request at a time: a result that lands mid-request asks
+// once more when it returns, and the newest answer always wins.
+let _careersTimer = 0;
+let _careersBusy = false;
+let _careersAgain = false;
+function refreshCareersSoon(delayMs = 400) {
+  if (mode !== 'server') return;
+  clearTimeout(_careersTimer);
+  _careersTimer = setTimeout(async () => {
+    if (_careersBusy) { _careersAgain = true; return; }
+    _careersBusy = true;
+    try { await loadCareers(); } finally { _careersBusy = false; }
+  }, delayMs);
 }
 function careerLine(id) {
   if (_careersState !== 'ok' || !_careers || id == null) return '';
@@ -1031,8 +1053,12 @@ function statusFor(id, live) {
   const sched = orderedRaces().find((r) => !r.result && r.roster && r.roster.some((s) => s.marbleId === id)) || null;
   const curInfo = (r) => (r ? { short: raceShort(r), roundKey: r.roundKey, number: r.indexInRound + 1 } : null);
   const announced = cur && !cur.result ? cur : null;
+  const ws = wildcardState();
   return UI.yourMarbleStatus({
     standing: st ? st.status : null,
+    stage: st ? st.stage : null,
+    // The time it holds as fastest runner-up, and how many semifinals could still beat it.
+    wildcard: st && (st.stage === 'wildcard-leader' || st.via === 'wildcard') ? { timeSec: st.timeSec == null ? null : st.timeSec, semisToRun: ws ? ws.wildcard.semisToRun : 0 } : null,
     racingNow,
     placement: racingNow && live ? live.placement : null,
     finished: racingNow && live ? live.finished : false,
@@ -1044,7 +1070,6 @@ function statusFor(id, live) {
     next: announced ? null : curInfo(nextDrawnRace()),
     lastResult: last ? { roundKey: last.race.roundKey, rank: last.rank, label: raceShort(last.race), dnf: last.timeSec == null } : null,
     drawnIn: { semis: inRound('semis'), final: inRound('final') },
-    finalDrawn: model.rounds.some((r) => r.key === 'final'),
   });
 }
 
@@ -1062,7 +1087,7 @@ function renderMyMarble() {
   }
   const st = followedStanding();
   const s = model.standings.length ? myStatus() : { key: 'waiting', tag: 'Loading', line: 'Loading its status…' };
-  const tagCls = s.key === 'racing' ? 'live' : s.key === 'out' ? 'out' : s.key === 'champion' || s.key === 'advanced' || s.key === 'finalist' ? 'gold' : s.key === 'next' ? 'info' : '';
+  const tagCls = s.key === 'racing' ? 'live' : s.key === 'out' ? 'out' : s.key === 'champion' || s.key === 'advanced' || s.key === 'finalist' ? 'gold' : s.key === 'next' || s.key === 'wildcard' ? 'info' : '';
   const career = careerLine(followId);
   const no3d = rendererState === 'failed';
   // Only the words change while a race runs (placement, tag): patch them in
@@ -1070,7 +1095,8 @@ function renderMyMarble() {
   const key = [followId, s.key, no3d, st ? st.name : '', skinImgUrl(followId) || ''].join('|');
   if (wrap.dataset.key === key && wrap.querySelector('.mm-line')) {
     const line = wrap.querySelector('.mm-line');
-    if (line.textContent !== s.line) { line.textContent = s.line; line.title = career; }
+    if (line.textContent !== s.line) line.textContent = s.line;
+    if (line.title !== career) line.title = career; // lifetime record, refreshed after every result
     const tag = wrap.querySelector('.mm-k .tag');
     if (tag && tag.textContent !== s.tag) tag.textContent = s.tag;
     const cam = wrap.querySelector('#mmCam');
@@ -1296,16 +1322,19 @@ function featuredCardHtml(m, race, isRacing) {
     `</div>`
   );
 }
-// Field-grid status: where the marble is in this tournament, in two words.
-function gridStatus(m, sets) {
-  if (m.status === 'eliminated') return 'Out this tournament';
-  if (m.status === 'champion') return 'Champion';
-  if (sets.racing.has(m.id)) return 'Racing now';
-  if (sets.next.has(m.id)) return 'Up next';
-  if (m.status !== 'alive') return '';
-  if (sets.final.has(m.id)) return 'Finalist';
-  if (sets.semis.has(m.id)) return 'Semifinalist';
-  return 'Still in';
+// Field-grid status: where the marble stands in this tournament — the shared
+// labels (Eligibility.statusLabel), with what only the live screen knows.
+//   Racing now · Up next · Awaiting qualifier · Qualified for semifinals ·
+//   Wildcard leader · 112.42 s · Through to final · Eliminated · Champion
+function marbleStatusLabel(m, sets) {
+  return Eligibility.statusLabel(m, { racingNow: sets.racing.has(m.id), upNext: sets.next.has(m.id) });
+}
+// The marbles on the track now and in the next race, for those labels.
+function liveSets(lu = pickerLineups()) {
+  return {
+    racing: new Set(lu.racing ? lu.racing.roster.map((s) => s.marbleId) : []),
+    next: new Set(lu.next ? lu.next.roster.map((s) => s.marbleId) : []),
+  };
 }
 function emptyPickerHtml(tab, q, lu, loaded) {
   const wide = (label, to) => `<button class="btn" data-goto="${to}">${label}</button>`;
@@ -1342,7 +1371,7 @@ function renderPicker() {
   // opens, so the same five stay on screen); a chosen tab never moves.
   picker.tab = UI.followPickerTab({ tab: picker.tab, userChosen: picker.userTab, query: picker.query, racing: lu.racing, next: lu.next });
   const tab = picker.tab;
-  const alive = loaded ? (model.champion ? 1 : model.standings.filter((m) => m.status === 'alive').length) : null;
+  const alive = loaded ? remainingCount() : null;
   const counts = { racing: lu.racing ? lu.racing.roster.length : null, next: lu.next ? lu.next.roster.length : null, alive, all: 100 };
   for (const t of UI.PICKER_TABS) {
     const b = modal.querySelector(`.pk-tab[data-tab="${t.key}"]`);
@@ -1375,14 +1404,14 @@ function renderPicker() {
   else if (tab === 'racing' && race) note = `${raceLabel(race)} · on the track now. ${advanceRule(race)}.`;
   else if (tab === 'next' && race) note = `${raceLabel(race)} · up next. ${advanceRule(race)}.`;
   else if (tab === 'alive') note = alive === 100 ? 'All 100 marbles are still in.' : `${alive} still competing. The rest return next tournament.`;
-  else if (tab === 'all') note = 'Marbles marked “Out this tournament” return next tournament. You can still choose one as a long-term favorite.';
+  else if (tab === 'all') note = 'Marbles marked “Eliminated” return next tournament. You can still choose one as a long-term favorite.';
   const noteEl = el('pickerNote');
   if (noteEl.textContent !== note) noteEl.textContent = note;
 
   const feat = el('pickerFeatured');
   const grid = el('pickerGrid');
   const empty = el('pickerEmpty');
-  const sig = [tab, featured ? race.key : '', featured && tab === 'racing' ? 'r' : '', q.toLowerCase(), list.map((m) => m.id + ':' + (m.status || '')).join(','), followId, marbleManifest ? 1 : 0, _careersState, loaded ? 1 : 0, model.champion ? model.champion.id : ''].join('|');
+  const sig = [tab, featured ? race.key : '', featured && tab === 'racing' ? 'r' : '', q.toLowerCase(), list.map((m) => m.id + ':' + (m.stage || m.status || '') + (m.timeSec != null ? '@' + m.timeSec : '')).join(','), followId, marbleManifest ? 1 : 0, _careersState, _careersDataAt, loaded ? 1 : 0, model.champion ? model.champion.id : '', featured ? '' : (lu.racing ? lu.racing.key : '') + '>' + (lu.next ? lu.next.key : '')].join('|');
   if (sig !== _pickerSig) {
     // What is on screen is about to change. Remember the marble that has
     // focus, and hold taps for a moment if cards are being swapped under an
@@ -1404,19 +1433,15 @@ function renderPicker() {
       feat.innerHTML = list.map((m) => featuredCardHtml(m, race, tab === 'racing')).join('');
     } else {
       feat.innerHTML = '';
-      const idsIn = (key) => new Set(model.rounds.filter((r) => r.key === key).flatMap((r) => r.races).flatMap((r) => (r.roster || []).map((s) => s.marbleId)));
-      const sets = {
-        racing: new Set(lu.racing ? lu.racing.roster.map((s) => s.marbleId) : []),
-        next: new Set(lu.next ? lu.next.roster.map((s) => s.marbleId) : []),
-        semis: idsIn('semis'),
-        final: idsIn('final'),
-      };
+      const sets = liveSets(lu);
       grid.innerHTML = list
         .map((m) => {
-          const status = gridStatus(m, sets);
-          const cls = (m.status === 'eliminated' ? ' out' : m.status === 'champion' ? ' champ' : '') + (status === 'Racing now' ? ' live' : '') + (m.id === followId ? ' followed' : '');
+          const sl = marbleStatusLabel(m, sets);
+          // The leader's time stays in one piece when the label wraps.
+          const status = esc(sl.label) + (sl.detail ? ` <span class="pk-status-d">· ${esc(sl.detail)}</span>` : '');
+          const cls = (m.status === 'eliminated' ? ' out' : m.status === 'champion' ? ' champ' : '') + (sl.key === 'racing' ? ' live' : '') + (m.id === followId ? ' followed' : '');
           return (
-            `<button class="pk${cls}" role="listitem" data-id="${m.id}" aria-pressed="${m.id === followId ? 'true' : 'false'}" aria-label="#${numOf(m.id)} ${esc(m.name)}${status ? ' — ' + status : ''}"><span class="pk-in">` +
+            `<button class="pk${cls}" role="listitem" data-id="${m.id}" aria-pressed="${m.id === followId ? 'true' : 'false'}" aria-label="#${numOf(m.id)} ${esc(m.name)}${sl.text ? ' — ' + esc(sl.text) : ''}"><span class="pk-in">` +
             swatchHtml(m.id, marbleColor(m.id)) +
             `<span class="pk-num">#${numOf(m.id)}</span><span class="pk-name">${esc(m.name)}</span>` +
             `<span class="pk-status">${status}</span></span></button>`
@@ -2000,11 +2025,15 @@ function ingestSnapshot(msg) {
   model.nextAt = msg.tournament && msg.tournament.nextAt ? toLocal(msg.tournament.nextAt) : null;
   model.rounds = msg.rounds;
   model.marbles = msg.marbles;
-  model.standings = msg.standings;
   model.champion = msg.tournament.champion;
   model.racesByKey.clear();
   for (const round of msg.rounds)
     for (const race of round.races) model.racesByKey.set(race.key, race);
+  // The snapshot is the whole truth as of now: a result that was waiting for
+  // the local replay is in it already, and must not be applied a second time.
+  if (_pendingResult) { clearInterval(_pendingResult.timer); _pendingResult = null; }
+  refreshStandings();
+  noteResultsSeen();
   for (const race of model.racesByKey.values()) if (race.result) startedRaces.add(race.key);
 
   if (typeof msg.paused === 'boolean') reflectServerPaused(msg.paused);
@@ -2099,24 +2128,55 @@ function hideMoment() {
       if (e.target === box) hideMoment();
     });
 }
-// The standings on this screen are as old as the last result it was sent:
-// once the final is drawn, bring them up to the draw (UI.settleAfterFinalDraw).
-function settleStandings() {
-  const fin = model.rounds.find((r) => r.key === 'final');
-  if (!fin || !model.standings) return;
-  const ids = (races) => races.flatMap((r) => (r.roster || []).map((s) => s.marbleId));
-  const pending = [...model.racesByKey.values()].filter((r) => r.roundKey === 'semis' && !r.result);
-  model.standings = UI.settleAfterFinalDraw(model.standings, ids(fin.races), ids(pending));
+// Who is in and who is out, on THIS screen: the shared rule
+// (public/eligibility.js) over the bracket and the results revealed here. The
+// same list feeds the picker, the bracket, the counts, your marble's card,
+// the pre-race panel and the celebration cards, so they cannot disagree — and
+// a result still waiting for the local replay changes nothing until it lands.
+let _elig = null;
+function refreshStandings() {
+  if (!model.marbles || !model.marbles.length) { _elig = null; model.standings = []; return; }
+  _elig = Eligibility.compute({ marbles: model.marbles, rounds: model.rounds, champion: model.champion });
+  model.standings = _elig.list;
 }
-function aliveCount() {
-  return model.standings.filter((m) => m.status === 'alive').length;
+// The wildcard race as it stands (leader, time, semifinals still to run).
+function wildcardState() {
+  if (!_elig || _elig.list !== model.standings) _elig = model.marbles && model.marbles.length ? Eligibility.compute({ marbles: model.marbles, rounds: model.rounds, champion: model.champion }) : null;
+  return _elig;
+}
+// The number every "N still competing" reads: the marbles still in, or the
+// one champion.
+function remainingCount() {
+  return Eligibility.remainingCount(model.standings);
+}
+
+// ---- one result, counted once ------------------------------------------------
+// Every result this screen has taken in, by tournament and race. A result that
+// arrives twice (a repeated event, a reconnect's snapshot followed by the
+// event it already contained) is not announced, celebrated or counted again.
+const _resultsSeen = new Set();
+const resultId = (raceKey) => model.tournamentId + '|' + raceKey;
+// A snapshot is the whole bracket: the record starts over from it (so a new
+// tournament — even one reusing a number after a reset — starts clean).
+function noteResultsSeen() {
+  _resultsSeen.clear();
+  for (const race of model.racesByKey.values()) if (race.result) _resultsSeen.add(resultId(race.key));
 }
 
 // ---- result reveal, in step with the local replay ---------------------------
 function applyRaceResult(race, msg) {
-  if (race) race.result = msg.result;
-  model.standings = msg.standings;
-  settleStandings(); // a semifinal's result can land after the final was drawn
+  // The race this result belongs to, as the model holds it now (a snapshot
+  // may have replaced the object since the result was set aside).
+  const held = model.racesByKey.get(msg.raceKey);
+  if (held) race = held;
+  const repeat = _resultsSeen.has(resultId(msg.raceKey));
+  if (race && !race.result) race.result = msg.result;
+  _resultsSeen.add(resultId(msg.raceKey));
+  refreshStandings(); // from the bracket itself — never a copy that can lag a draw
+  if (repeat) { renderAll(); return; } // already shown: nothing to announce twice
+  // A confirmed result changes lifetime records (wins, podiums, races): the
+  // server has stored it before sending it, so ask for the new numbers now.
+  refreshCareersSoon();
   justRevealed = msg.raceKey;
   renderAll();
   justRevealed = null;
@@ -2192,9 +2252,9 @@ function resolveWildcardMoment(tid, state, tries) {
   if (celResultActive() || cerActive() || isLiveNow()) return; // never over another celebration or a race
   const name = `#${numOf(followId)} ${marbleNameOf(followId)}`;
   if (state === 'confirmed') {
-    showMoment({ tone: 'good', kicker: 'Wildcard', title: `${name} reaches the final`, sub: `Fastest runner-up of the semifinals<span class="mo-count">5 marbles remain</span>`, actions: [{ label: 'Keep watching', act: 'close', primary: true }], holdMs: 7000 });
+    showMoment({ tone: 'good', kicker: 'Wildcard', title: `${name} reaches the final`, sub: `Fastest runner-up of the semifinals<span class="mo-count">${remainingCount()} marbles remain</span>`, actions: [{ label: 'Keep watching', act: 'close', primary: true }], holdMs: 7000 });
   } else {
-    showMoment({ tone: 'bad', kicker: 'Wildcard missed', title: `${name} is out`, sub: `A faster runner-up took the last place in the final — it's back next tournament<span class="mo-count">5 marbles remain</span>`, actions: [{ label: 'Cheer for another racer', act: 'survivor', primary: true }, { label: 'Keep cheering', act: 'close' }], holdMs: 12000 });
+    showMoment({ tone: 'bad', kicker: 'Wildcard missed', title: `${name} is out`, sub: `A faster runner-up took the last place in the final — it's back next tournament<span class="mo-count">${remainingCount()} marbles remain</span>`, actions: [{ label: 'Cheer for another racer', act: 'survivor', primary: true }, { label: 'Keep cheering', act: 'close' }], holdMs: 12000 });
   }
 }
 // A fresh tournament began: everyone's back in, including your marble.
@@ -2229,7 +2289,7 @@ function onMessage(msg) {
     case 'round_built':
       if (msg.round) {
         for (const race of msg.round.races) upsertRace(race);
-        settleStandings(); // the final's draw settles who is still in
+        refreshStandings(); // the final's draw settles who is still in
         renderAll();
         onRoundBuilt(model.rounds.find((r) => r.key === msg.round.key));
       }
@@ -2265,6 +2325,8 @@ function onMessage(msg) {
     }
     case 'race_result': {
       const race = model.racesByKey.get(msg.raceKey);
+      // Sent twice (or already in the snapshot a reconnect brought): once is enough.
+      if (_resultsSeen.has(resultId(msg.raceKey)) || (_pendingResult && _pendingResult.msg.raceKey === msg.raceKey)) break;
       if (race && localReplayStillRunning(race, msg.result)) {
         deferRaceResult(race, msg);
         break;
@@ -2280,10 +2342,7 @@ function onMessage(msg) {
       break;
     case 'tournament_complete':
       model.champion = msg.champion;
-      // The standings that came with the final's result were written before
-      // the champion was declared (the winner reads as merely "out of
-      // races"): mark it here so the card, the picker and the field agree.
-      if (msg.champion) model.standings = model.standings.map((m) => (m.id === msg.champion.id ? { ...m, status: 'champion' } : m));
+      refreshStandings(); // the champion, and everyone else out
       model.currentKey = null;
       if (msg.serverNow) clockOffset = msg.serverNow - Date.now();
       model.completedAt = msg.completedAt ? toLocal(msg.completedAt) : Date.now();
@@ -2709,8 +2768,12 @@ function raceRows(race, prog) {
     return race.result
       .map((r) => {
         const s = race.roster.find((x) => x.slot === r.slot) || r;
-        const adv = r.rank === 1 ? (race.roundKey === 'final' ? 'Champion' : 'Advances') : race.roundKey === 'semis' && r.rank === 2 ? 'Wildcard?' : 'Out';
-        const tagCls = r.rank === 1 ? 'gold' : r.rank === 2 && race.roundKey === 'semis' ? 'info' : 'out';
+        // What the result did for it, by the shared rule: a semifinal
+        // runner-up is the wildcard leader (with the time to beat) only while
+        // nobody has been faster — otherwise it is out, now.
+        const t = Eligibility.resultTag(race, r, wildcardState());
+        const adv = esc(t.detail ? `${t.label} · ${t.detail}` : t.label);
+        const tagCls = t.key === 'out' ? 'out' : t.key === 'wildcard-leader' ? 'info' : 'gold';
         return competitorRow(s, { pos: r.rank, status: `${r.timeSec == null ? 'Did not finish' : ordinal(r.rank)} <span class="tag ${tagCls}">${adv}</span>`, win: r.rank === 1 });
       })
       .join('');
@@ -2767,21 +2830,22 @@ function renderRacePanel() {
   if (model.standings.length) {
     const alive = model.standings.filter((m) => m.status === 'alive' || m.status === 'champion');
     const list = _fieldFilter === 'all' ? model.standings : alive;
+    const sets = liveSets();
     const rows = list
       .map((m) => {
         const out = m.status === 'eliminated';
-        const status = out ? 'Out this tournament' : m.status === 'champion' ? 'Champion' : '';
+        const status = esc(marbleStatusLabel(m, sets).text);
         return `<div class="mrow compact${m.id === followId ? ' mine' : ''}${out ? ' out' : ''}"><span></span>${swatchHtml(m.id, marbleColor(m.id), 'sw lg')}` +
           `<span class="mrow-name"><small>#${numOf(m.id)}</small>${esc(m.name)}${m.id === followId ? '<span class="you">your pick</span>' : ''}</span>` +
           `<span class="mrow-status${out ? ' out' : m.status === 'champion' ? ' gold' : ''}">${status}</span></div>`;
       })
       .join('');
-    const n = model.champion ? 1 : alive.length;
+    const n = remainingCount();
     html += `<section class="dr-sec"><details class="dr-details field" id="fieldAll"${_fieldOpen ? ' open' : ''}>` +
       `<summary><b>${n} still competing</b><span class="sr-only"> — </span><span class="dr-link">View competitors</span></summary>` +
       `<div class="seg" role="group" aria-label="Show"><button class="seg-btn" data-field="alive" aria-pressed="${_fieldFilter === 'alive' ? 'true' : 'false'}">Still competing</button><button class="seg-btn" data-field="all" aria-pressed="${_fieldFilter === 'all' ? 'true' : 'false'}">All competitors</button></div>` +
       `<div class="row-list">${rows || '<p class="dr-empty">Nobody is left in.</p>'}</div>` +
-      `<p class="dr-empty">Marbles marked out return next tournament.</p></details></section>`;
+      `<p class="dr-empty">Eliminated marbles return next tournament.</p></details></section>`;
   }
   p.innerHTML = html;
   const fa = el('fieldAll');
@@ -2844,8 +2908,12 @@ function renderBracketPanel() {
       `<div class="rr${model.champion ? ' champ' : ' tbd'}"><span class="rr-l">Champion</span><span class="rr-w">${model.champion ? `${swatchHtml(model.champion.id, marbleColor(model.champion.id))}<span>#${numOf(model.champion.id)} ${esc(model.champion.name)}</span>` : '<span class="muted">To be decided</span>'}</span><span>${model.champion ? '<span class="tag gold">🏆</span>' : ''}</span></div>` +
       row(byKey('final') ? byKey('final').races[0] : null, 'Final') + `</div>` +
       `<p class="dr-empty">${esc(UI.STAGE_RULES.final)} The five finalists are the four semifinal winners plus the fastest runner-up across the four semifinals (the wildcard).</p>`;
-    const fr = byKey('final');
-    if (fr && fr.wildcard != null) html += `<p class="dr-empty">Wildcard this tournament: #${numOf(fr.wildcard)} ${esc(marbleNameOf(fr.wildcard))}.</p>`;
+    // The wildcard race as it stands, by the shared rule: the leader while
+    // semifinals are still to run, the wildcard itself once all four are in.
+    const ws = wildcardState();
+    const wl = ws && ws.wildcard.leaderId != null ? ws.wildcard : null;
+    if (wl && (wl.semisToRun === 0 || !ws.finalDrawn))
+      html += `<p class="dr-empty">${wl.semisToRun === 0 ? 'Wildcard this tournament' : 'Wildcard leader so far'}: #${numOf(wl.leaderId)} ${esc(marbleNameOf(wl.leaderId))} (${esc(Eligibility.fmtTime(wl.timeSec))}).</p>`;
   } else if (sel === 'semis') {
     const semis = byKey('semis');
     html += `<div class="race-rows">${[0, 1, 2, 3].map((i) => row(semis ? semis.races[i] : null, 'Semi ' + (i + 1))).join('')}</div>` +
@@ -2959,7 +3027,11 @@ function renderHistoryPanel() {
   else if (!c.rows.length) html += `<p class="dr-empty">No tournament has finished yet. The first champion is crowned after the final.</p>`;
   else {
     html += `<div class="row-list">` + c.rows.slice(0, 6).map((row) => {
-      const when = row.completed_at || row.created_at ? new Date(row.completed_at || row.created_at).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : '';
+      // The visitor's own date, with the exact moment (local and UTC) on hover.
+      const at = row.completed_at || row.created_at ? new Date(row.completed_at || row.created_at) : null;
+      const when = at && !isNaN(at)
+        ? `<time datetime="${at.toISOString()}" title="${esc(at.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) + ' · ' + at.toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'UTC' }) + ' UTC')}">${esc(at.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }))}</time>`
+        : '';
       return `<a class="mrow" href="/gallery#${row.champion_marble_id}"><span class="mrow-pos">🏆</span>${swatchHtml(row.champion_marble_id, marbleColor(row.champion_marble_id), 'sw lg')}` +
         `<span class="mrow-name"><small>#${numOf(row.champion_marble_id)}</small>${esc(marbleNameOf(row.champion_marble_id))}</span><span class="mrow-status">T${row.tournament_id}${when ? ' · ' + when : ''}</span></a>`;
     }).join('') + `</div>`;

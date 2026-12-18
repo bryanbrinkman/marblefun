@@ -126,8 +126,15 @@ function renderGallery(html, { careers = [], manifest = {}, hof = null } = {}) {
 // numbers in this page's span that have no champion (cut short, or running).
 // Same markup as champions.html's script, which re-renders over it.
 function renderChampions(html, { history = [], hof = null, manifest = {}, coverage = null, gaps = [], hasMore = false } = {}) {
-  const fmtDate = (ms) =>
-    ms ? new Date(ms).toLocaleString('en-US', { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit', timeZone: 'UTC' }) + ' UTC' : '';
+  // A moment in time, as a <time> element. The server cannot know a visitor's
+  // timezone, so it writes UTC and says so; the page's script then shows every
+  // <time datetime> in the visitor's own timezone (champions.html, localTime),
+  // keeping the UTC reading as a tooltip. One clock per page, never a mix.
+  const fmtDate = (ms) => {
+    if (!ms) return '';
+    const utc = new Date(ms).toLocaleString('en-US', { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit', timeZone: 'UTC' }) + ' UTC';
+    return `<time datetime="${new Date(ms).toISOString()}" title="${utc}">${utc}</time>`;
+  };
   const fmtN = (n) => Number(n || 0).toLocaleString('en-US');
   const roundLabel = (p) => (p.roundKey === 'final' ? 'FINAL' : p.roundKey === 'semis' ? `SEMI ${p.indexInRound + 1}` : `HEAT ${p.indexInRound + 1}`);
 

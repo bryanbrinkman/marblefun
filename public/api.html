@@ -183,7 +183,14 @@ ws.onmessage = (e) =&gt; {
     <div class="ep"><span class="method">GET</span><span class="path">/api/state</span></div>
     <p class="muted">The full tournament snapshot — same payload a fresh viewer boots from:
     all rounds and races (rosters, results so far, and each race's seeds <i>as they're
-    disclosed</i> — see the fairness rules above), standings for all 100 marbles,
+    disclosed</i> — see the fairness rules above), standings for all 100 marbles
+    (each <code>{ id, name, status, stage }</code>: <code>status</code> is
+    <code>alive</code>, <code>eliminated</code> or <code>champion</code>;
+    <code>stage</code> says why — <code>awaiting-qualifier</code>,
+    <code>qualified</code>, <code>wildcard-leader</code> with its <code>timeSec</code>,
+    <code>finalist</code>, <code>eliminated</code>, <code>champion</code>. Only the
+    fastest semifinal runner-up so far is still <code>alive</code>: 20 remain after
+    qualifying, then 17, 13, 9 and 5 after each semifinal),
     the current race phase, the champion if crowned, <code>serverNow</code> and
     <code>announceLeadMs</code>. The <code>tournament</code> object carries the
     <code>commit</code> while running, and <code>masterSeed</code> + <code>commitSalt</code>

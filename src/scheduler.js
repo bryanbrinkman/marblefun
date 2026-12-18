@@ -1,6 +1,7 @@
 'use strict';
 
 const { Tournament } = require('./tournament');
+const Eligibility = require('../public/eligibility.js');
 const {
   makeCommitment,
   probeSeedFor,
@@ -713,40 +714,13 @@ class Scheduler {
     return view;
   }
 
-  // Who is still in contention. A marble is 'alive' while its furthest-reached
-  // race is unresolved, or when it WON that race (it advances — the next round
-  // just hasn't been drawn yet), or as a semifinal runner-up until the final is
-  // drawn (the fastest runner-up takes the wildcard). Anything else that has
-  // finished its furthest race and isn't the champion is out. Mirrored in
-  // public/tournament-core.js — keep the two in sync.
+  // Who is still in contention — the shared rule (public/eligibility.js), the
+  // same one the viewer, the picker and the bracket read. Each row keeps the
+  // 'alive' | 'eliminated' | 'champion' status and adds the stage behind it
+  // (awaiting-qualifier, qualified, wildcard-leader, finalist…). Only the
+  // fastest semifinal runner-up so far is still in line for the wildcard.
   standings() {
-    const furthest = new Map(); // marbleId -> its highest-round race
-    for (const round of this.t.rounds) {
-      for (const race of round.races) {
-        for (const s of race.roster) {
-          const prev = furthest.get(s.marbleId);
-          if (!prev || race.roundIdx > prev.roundIdx) furthest.set(s.marbleId, race);
-        }
-      }
-    }
-    const finalDrawn = this.t.rounds.some((r) => r.key === 'final');
-    return this.t.marbles.map((m) => {
-      let status;
-      if (this.t.champion === m.id) status = 'champion';
-      else {
-        const race = furthest.get(m.id);
-        if (!race || !race.result) status = 'alive';
-        else if (race.roundKey === 'final') status = 'eliminated';
-        else {
-          const row = race.result.find((r) => r.marbleId === m.id);
-          const rank = row ? row.rank : 99;
-          if (rank === 1) status = 'alive'; // won → advances
-          else if (race.roundKey === 'semis' && rank === 2 && !finalDrawn) status = 'alive'; // wildcard pending
-          else status = 'eliminated';
-        }
-      }
-      return { id: m.id, name: m.name, status };
-    });
+    return Eligibility.standings({ marbles: this.t.marbles, rounds: this.t.rounds, champion: this.t.champion });
   }
 
   snapshot() {

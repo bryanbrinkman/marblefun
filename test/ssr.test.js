@@ -66,6 +66,11 @@ check('champions: history renders holder, tiles, title table, count line, timeli
   const coverage = { completed: 1194, abandoned: 9, running: 1, oldestId: 184, newestId: 14 };
   const gaps = [{ tournamentId: 14, status: 'running', createdAt: 1, endedAt: null, racesDone: 2 }, { tournamentId: 5, status: 'abandoned', racesDone: 3 }, { tournamentId: 4, status: 'abandoned', racesDone: 0 }];
   const html = renderChampions(read('champions.html'), { history, hof, coverage, gaps, hasMore: true });
+  // Times are <time> elements in UTC, labelled as such: the page's script
+  // re-reads each one in the visitor's own timezone (never a mix of the two).
+  assert.ok(html.includes('<time datetime="2023-11-14T22:13:20.000Z" title="Nov 14, 2023, 10:13 PM UTC">Nov 14, 2023, 10:13 PM UTC</time>'), 'completion time as a machine-readable <time>');
+  assert.ok(/class="hs">Won Tournament 3 · <time datetime="2023-11-14T22:13:20\.000Z"/.test(html), 'the holder line carries the same element');
+  assert.ok(html.includes('localizeTimes();'), 'and the page localizes them as soon as its script runs');
   assert.ok(html.includes('Reigning champion'));
   assert.ok(html.includes('href="/gallery#73"'));
   assert.ok(html.includes('7th title</div>'), 'the holder names its own lifetime count, though it is outside the top ten');

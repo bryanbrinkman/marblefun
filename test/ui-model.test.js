@@ -45,7 +45,7 @@ check('your marble: champion / out', () => {
   assert.deepStrictEqual(st({ standing: 'champion' }), { key: 'champion', tag: 'Champion', line: 'Tournament champion' });
   const out = st({ standing: 'eliminated', lastResult: { roundKey: 'heats', rank: 4, label: 'Qualifier 3', dnf: false } });
   assert.strictEqual(out.key, 'out');
-  assert.strictEqual(out.tag, 'Out');
+  assert.strictEqual(out.tag, 'Eliminated');
   assert.ok(out.line.startsWith('4th in Qualifier 3'));
   assert.ok(out.line.includes('back next tournament'));
   const dnf = st({ standing: 'eliminated', lastResult: { roundKey: 'semis', rank: 5, label: 'Semifinal 1', dnf: true } });
@@ -65,6 +65,7 @@ check('your marble: up next beats waiting', () => {
 });
 
 check('your marble: waiting shows the scheduled race and the current race', () => {
+  assert.strictEqual(st({ scheduled: Q(15), current: Q(6) }).tag, 'Awaiting qualifier');
   assert.strictEqual(st({ scheduled: Q(15), current: Q(6) }).line, 'Races in Qualifier 15 · Current race: 6');
   assert.strictEqual(st({ scheduled: Q(15) }).line, 'Races in Qualifier 15'); // nothing running yet — no invented timing
   assert.strictEqual(st({}).line, 'Waiting for its qualifying race'); // schedule unknown
@@ -77,9 +78,9 @@ check('your marble: between races the card names the next race, like the header'
   assert.strictEqual(st({ scheduled: Q(15), current: Q(6), next: Q(7) }).line, 'Races in Qualifier 15 · Current race: 6', 'a running race wins over the next one');
 });
 
-check('your marble: the "out" tag is short enough for one line; the reason wraps in the copy', () => {
+check('your marble: the "out" tag is one word; the reason wraps in the copy', () => {
   const out = st({ standing: 'eliminated', lastResult: { roundKey: 'heats', rank: 4, label: 'Qualifier 3', dnf: false } });
-  assert.strictEqual(out.tag, 'Out');
+  assert.strictEqual(out.tag, 'Eliminated');
   assert.strictEqual(out.line, '4th in Qualifier 3 · back next tournament');
 });
 
@@ -109,24 +110,40 @@ check('race header: heading and counter always describe the same race', () => {
 check('your marble: advanced → drawn into a semifinal → finalist', () => {
   const a = st({ lastResult: { roundKey: 'heats', rank: 1, label: 'Qualifier 7' }, current: Q(12) });
   assert.strictEqual(a.key, 'advanced');
+  assert.strictEqual(a.tag, 'Qualified for semifinals');
   assert.strictEqual(a.line, 'Won Qualifier 7 · semifinal draw after all qualifiers · Current race: Qualifier 12');
   const b = st({ lastResult: { roundKey: 'heats', rank: 1, label: 'Qualifier 7' }, drawnIn: { semis: true }, scheduled: SF(2), current: SF(1) });
   assert.strictEqual(b.key, 'advanced');
   assert.strictEqual(b.line, 'Races in Semifinal 2 · Current race: 1');
   const c = st({ lastResult: { roundKey: 'semis', rank: 1, label: 'Semifinal 3' }, drawnIn: { semis: true, final: true }, scheduled: { short: 'The Final', roundKey: 'final', number: 1 } });
   assert.strictEqual(c.key, 'finalist');
-  assert.strictEqual(c.tag, 'Finalist');
+  assert.strictEqual(c.tag, 'Through to final');
   assert.strictEqual(c.line, 'Races in the Final');
-  const d = st({ lastResult: { roundKey: 'semis', rank: 1, label: 'Semifinal 3' }, drawnIn: { semis: true }, finalDrawn: false });
+  // A semifinal winner is a finalist the moment it wins — never a "semifinalist" again.
+  const d = st({ stage: 'finalist', lastResult: { roundKey: 'semis', rank: 1, label: 'Semifinal 3' }, drawnIn: { semis: true } });
+  assert.strictEqual(d.key, 'finalist');
+  assert.strictEqual(d.tag, 'Through to final');
   assert.strictEqual(d.line, 'Won Semifinal 3 · through to the final');
+  assert.strictEqual(st({ lastResult: { roundKey: 'semis', rank: 1, label: 'Semifinal 3' }, drawnIn: { semis: true } }).tag, 'Through to final', 'the same without a stage passed in');
 });
 
-check('your marble: semifinal runner-up waits on the wildcard until the final is drawn', () => {
-  const w = st({ lastResult: { roundKey: 'semis', rank: 2, label: 'Semifinal 1' }, drawnIn: { semis: true }, finalDrawn: false });
-  assert.strictEqual(w.key, 'waiting');
-  assert.ok(w.line.includes('wildcard'));
-  const o = st({ standing: 'eliminated', lastResult: { roundKey: 'semis', rank: 2, label: 'Semifinal 1' }, finalDrawn: true });
+check('your marble: a semifinal runner-up is the wildcard leader — with its time — only until a faster one is in', () => {
+  const lr = { roundKey: 'semis', rank: 2, label: 'Semifinal 1' };
+  const w = st({ stage: 'wildcard-leader', wildcard: { timeSec: 112.4167, semisToRun: 3 }, lastResult: lr, drawnIn: { semis: true } });
+  assert.strictEqual(w.key, 'wildcard');
+  assert.strictEqual(w.tag, 'Wildcard leader');
+  assert.strictEqual(w.line, '2nd in Semifinal 1 · fastest runner-up so far (112.42 s) · 3 semifinals to run');
+  assert.strictEqual(st({ stage: 'wildcard-leader', wildcard: { timeSec: 110.19, semisToRun: 1 }, lastResult: lr }).line, '2nd in Semifinal 1 · fastest runner-up so far (110.19 s) · 1 semifinal to run');
+  assert.ok(st({ stage: 'wildcard-leader', wildcard: { timeSec: null, semisToRun: 2 }, lastResult: lr }).line.includes('(did not finish)'), 'a leader that did not finish says so');
+  // Displaced: out at once, and told why.
+  const o = st({ standing: 'eliminated', stage: 'eliminated', lastResult: lr });
   assert.strictEqual(o.key, 'out');
+  assert.strictEqual(o.tag, 'Eliminated');
+  assert.strictEqual(o.line, '2nd in Semifinal 1 · missed the wildcard · back next tournament');
+  // All four semifinals in: the fastest runner-up is through.
+  const f = st({ stage: 'finalist', wildcard: { timeSec: 91.75, semisToRun: 0 }, lastResult: { roundKey: 'semis', rank: 2, label: 'Semifinal 4' }, drawnIn: { semis: true } });
+  assert.strictEqual(f.tag, 'Through to final');
+  assert.strictEqual(f.line, 'Fastest runner-up of the semifinals (91.75 s) · takes the wildcard');
 });
 
 // ---- picker ------------------------------------------------------------------
@@ -339,25 +356,5 @@ check('replay request: never steals the stage from an imminent live race; nothin
   assert.strictEqual(M.replayRequest({ mode: 'server', rendererState: 'ready', race: null }).action, 'unavailable');
 });
 
-check('standings after the final is drawn: only the finalists stay in; a semifinal still to land here is left alone', () => {
-  const S = [
-    { id: 1, name: 'A', status: 'alive' }, // semifinal winner, in the final
-    { id: 2, name: 'B', status: 'alive' }, // wildcard, in the final
-    { id: 3, name: 'C', status: 'alive' }, // runner-up who missed the wildcard
-    { id: 4, name: 'D', status: 'eliminated' },
-    { id: 5, name: 'E', status: 'alive' }, // racing in a semifinal whose result is not on this screen yet
-  ];
-  const out = M.settleAfterFinalDraw(S, [1, 2], [5]);
-  assert.deepStrictEqual(out.map((m) => m.status), ['alive', 'alive', 'eliminated', 'eliminated', 'alive']);
-  assert.strictEqual(S[2].status, 'alive', 'the input is not changed');
-  assert.deepStrictEqual(M.settleAfterFinalDraw(out, [1, 2], []).map((m) => m.status), ['alive', 'alive', 'eliminated', 'eliminated', 'eliminated'], 'settled once its result lands');
-  assert.strictEqual(M.settleAfterFinalDraw(S, [], []), S, 'no final drawn: untouched');
-  const done = M.settleAfterFinalDraw(S, [1, 2, 3, 5], []);
-  assert.strictEqual(done, S, 'nothing to settle: the same array back');
-  // and the card then tells the runner-up the truth
-  const line = M.yourMarbleStatus(Object.assign({}, base, { standing: out[2].status, lastResult: { roundKey: 'semis', rank: 2, label: 'Semifinal 4' }, finalDrawn: true }));
-  assert.strictEqual(line.key, 'out');
-  assert.ok(/2nd in Semifinal 4/.test(line.line), line.line);
-});
 
 console.log(`\n${passed} checks passed`);

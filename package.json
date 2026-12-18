@@ -7,8 +7,9 @@
   "scripts": {
     "start": "node src/server.js",
     "headless": "node headless_test.js",
-    "test": "node test/ui-state.test.js && node test/ui-model.test.js && node test/celebration.test.js && node test/names.test.js && node test/tv-director.test.js && node test/art-director.test.js && node test/ssr.test.js && node test/ratelimit.test.js && node test/skins.test.js && node test/thumbs.test.js && node test/archive.test.js && node test/print-state.test.js && node test/course-gen.test.js && node test/watchdog.test.js && node test/resume.test.js && node test/perf.test.js && node test/vendor.test.js && node test/assets.test.js && node test/determinism.test.js",
+    "test": "node test/ui-state.test.js && node test/ui-model.test.js && node test/eligibility.test.js && node test/marble-search.test.js && node test/celebration.test.js && node test/names.test.js && node test/tv-director.test.js && node test/art-director.test.js && node test/ssr.test.js && node test/ratelimit.test.js && node test/skins.test.js && node test/thumbs.test.js && node test/archive.test.js && node test/print-state.test.js && node test/course-gen.test.js && node test/watchdog.test.js && node test/resume.test.js && node test/perf.test.js && node test/vendor.test.js && node test/assets.test.js && node test/determinism.test.js",
     "test:replay": "node test/replay.test.js && node test/stall.test.js",
+    "test:viewer": "node test/viewer-906.test.js",
     "record:replay": "node test/replay.test.js --record"
   },
   "engines": { "node": ">=22.5.0" },

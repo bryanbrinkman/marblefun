@@ -10,10 +10,11 @@
 // fits before the next race — a celebration is shortened or skipped, never the
 // other way round.
 (function (root, factory) {
-  const api = factory();
-  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+  const node = typeof module !== 'undefined' && module.exports;
+  const api = factory(node ? require('./eligibility.js') : root.Eligibility);
+  if (node) module.exports = api;
   else root.CelebrationModel = api;
-})(typeof self !== 'undefined' ? self : this, function () {
+})(typeof self !== 'undefined' ? self : this, function (Eligibility) {
   'use strict';
 
   const LEVEL_BY_ROUND = { heats: 1, semis: 2, final: 3 };
@@ -59,26 +60,14 @@
   }
 
   // ---- the wildcard ----------------------------------------------------------
-  // The final is the four semifinal winners plus the fastest runner-up. This
-  // mirrors the bracket's own rule (public/tournament-core.js, advance()): the
-  // semifinals are read in order, a runner-up takes the lead only by being
-  // strictly faster, and one that did not finish counts as infinitely slow.
+  // The final is the four semifinal winners plus the fastest runner-up. Who
+  // leads that race is the shared rule (public/eligibility.js, the bracket's
+  // own advance() in words): the semifinals are read in order, a runner-up
+  // takes the lead only by being strictly faster, and one that did not finish
+  // counts as infinitely slow. The cards, the picker and the counts all read
+  // the same leader.
   // semis: [{ index, result: [{ marbleId, marbleName, timeSec }, …] | null }]
-  function wildcardRace(semis) {
-    let leader = null;
-    let remaining = 0;
-    const runnersUp = [];
-    for (const s of semis || []) {
-      if (!s || !s.result) { remaining++; continue; }
-      const r = s.result[1];
-      if (!r) continue;
-      const t = r.timeSec == null ? Infinity : r.timeSec;
-      const row = { marbleId: r.marbleId, name: r.marbleName, timeSec: r.timeSec == null ? null : r.timeSec, index: s.index, t };
-      runnersUp.push(row);
-      if (!leader || t < leader.t) leader = row;
-    }
-    return { runnersUp, leader, leaderId: leader ? leader.marbleId : null, remaining, total: (semis || []).length };
-  }
+  const wildcardRace = Eligibility.wildcardRace;
 
   // The marble in the drawn final that did not win a semifinal — the only
   // thing that makes a wildcard official.

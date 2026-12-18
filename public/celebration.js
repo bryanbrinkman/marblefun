@@ -213,7 +213,7 @@ function celFinalRoster() {
   return f && f.roster ? f.roster.map((s) => s.marbleId) : null;
 }
 // Everything a result card says, from the authoritative result and bracket.
-function celResultVm({ race, favId = followId, remain = aliveCount(), semis = null, finalRoster = undefined, preview = false }) {
+function celResultVm({ race, favId = followId, remain = remainingCount(), semis = null, finalRoster = undefined, preview = false }) {
   const level = CM.levelFor(race);
   const res = race.result;
   const w = res[0];
@@ -1145,7 +1145,7 @@ function celPreview(kind, o = {}) {
     }
     const semis = [s1, s2, s3, s4].map((r, i) => ({ index: i, result: done.includes(r) ? r.result : null }));
     const favId = o.mine || o.out ? fav.id : null;
-    const vm = celResultVm({ race, favId, remain: o.wildcard ? 8 : 14, semis, finalRoster: null, preview: true });
+    const vm = celResultVm({ race, favId, remain: o.wildcard ? 5 : 13, semis, finalRoster: null, preview: true });
     celQueueResultNow(vm, o);
     if (o.wildcard) {
       // The final is "drawn" a little later, as it is live: the wildcard is named only then.

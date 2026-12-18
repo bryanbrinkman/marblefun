@@ -353,6 +353,7 @@ body.hero-open .my-marble .mm.cta { visibility: hidden; }
 .pk-num { font-size: 0.6875rem; color: var(--muted); font-variant-numeric: tabular-nums; font-weight: 700; }
 .pk-name { font-size: 0.8125rem; font-weight: 800; line-height: 1.2; min-height: 1.2em; width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pk-status { font-size: 0.6875rem; color: var(--muted); }
+.pk-status-d { white-space: nowrap; } /* a wildcard leader's time: never split from its dot */
 .pk.out .sw { filter: grayscale(0.7) brightness(0.75); }
 .pk.out .pk-status { color: var(--out); }
 .pk.champ .pk-status { color: var(--gold); }

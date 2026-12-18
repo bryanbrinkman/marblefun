@@ -25,3 +25,5 @@ jobs:
           npx playwright install --with-deps chromium
       - name: Replay regression (real sim, headless)
         run: npm run test:replay
+      - name: Viewer regression (Tournament #906 replayed into the real pages)
+        run: BROWSERS_REQUIRED=1 npm run test:viewer

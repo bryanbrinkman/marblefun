@@ -29,6 +29,8 @@ the exact same finish the server independently recorded.
 | **Persistence** | `src/db.js` | SQLite (`node:sqlite`) record of tournaments, races, rosters, results |
 | **HTTP + wiring** | `src/server.js` | Serves the viewer, exposes `/api/state`, boots everything |
 | **Viewer** | `public/index.html`, `public/viewer.js` | Embeds the game in an `<iframe>` and drives the local replay from broadcast seeds. The spectator UI is built around two things — watch the live race, and pick a marble to cheer for (one persistent "Your marble" card) — with a single Tournament drawer (this race · bracket · history) and one menu (settings, 3D-print, technical details) |
+| **Who is still in** | `public/eligibility.js` | The one rule for who is in, who is out and how many remain — used by the server's standings, the picker, the bracket, the live counts, the favorite's card and the celebration cards. Only the fastest semifinal runner-up so far stays in line for the wildcard (20 → 17 → 13 → 9 → 5) |
+| **Marble search** | `public/marble-search.js` | One way to read a search (`#04`, `04`, `4`, part of a name) for the picker, the gallery and the champions archive |
 | **UI rules** | `public/ui-model.js`, `public/event-state.js` | Pure, unit-tested display rules: the your-marble status (racing / up next / waiting / advanced / out / champion), picker filtering, the stage strip, the 3D-renderer state machine, and the countdown / feed-state strings |
 
 ### The broadcast → replay contract
@@ -144,6 +146,7 @@ nothing, and do not exist on any other hostname.
 ```bash
 npm test          # fast, browser-free: bracket funnel, seeds, scheduler, DB, WS framing, SSR, TV director, UI rules
 npm run test:replay                            # REAL sim in headless Chromium: recorded races must reproduce identically (CI)
+npm run test:viewer                            # Tournament #906 replayed into the real viewer, gallery and archive pages in headless Chromium (CI)
 npm run record:replay -- http://localhost:8080 # re-record test/fixtures/races.json after an intentional physics change
 node headless_test.js [trackSeed] [raceSeed]   # runs the REAL sim headlessly, proves determinism
 ```

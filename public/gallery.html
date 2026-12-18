@@ -434,6 +434,7 @@
 </div>
 
 <script src="/tournament-core.js"></script>
+<script src="/marble-search.js"></script>
 <script>
 (function () {
   'use strict';
@@ -497,19 +498,21 @@
   const q = document.getElementById('q');
   const sortSel = document.getElementById('sort');
 
-  function matches(id, needle) {
-    if (!needle) return true;
-    return nameFor(id).toLowerCase().includes(needle) ||
-      String(id).includes(needle) || pad(id).includes(needle);
-  }
+  // Search is the shared rule (marble-search.js), the same one the marble
+  // picker uses: "#04", "04", "4" and "#4" are all marble 4 — exactly, not
+  // every number with a 4 in it — and anything else is part of a name.
+  const ALL_IDS = Array.from({ length: TOTAL }, (_, i) => i + 1);
+  const SEARCH_GET = { id: (i) => i, name: (i) => nameFor(i) };
 
   function render() {
-    const needle = q.value.trim().toLowerCase();
-    const ids = [];
-    for (let i = 1; i <= TOTAL; i++) if (matches(i, needle)) ids.push(i);
+    const query = MarbleSearch.parse(q.value);
+    const ids = MarbleSearch.filter(ALL_IDS, q.value, SEARCH_GET);
     const key = sortSel.value;
     if (key !== 'num') {
       ids.sort((a, b) => (carOf(b)[key] - carOf(a)[key]) || (a - b));
+      // A number typed in full is that marble: it stays first whatever the sort.
+      const at = query.number == null ? -1 : ids.indexOf(query.number);
+      if (at > 0) ids.unshift(ids.splice(at, 1)[0]);
     }
     const frag = document.createDocumentFragment();
     for (const id of ids) {
@@ -537,7 +540,7 @@
     layoutRows();
     applyPick();
     empty.hidden = ids.length > 0;
-    countEl.textContent = needle ? `${ids.length} of ${TOTAL}` : `${TOTAL} marbles`;
+    countEl.textContent = query.empty ? `${TOTAL} marbles` : `${ids.length} of ${TOTAL}`;
   }
   // The same markup the server renders (src/ssr.js): the marble in the
   // niche, the floor it rests on, and the fascia plaque.
@@ -743,29 +746,50 @@
   // A deep-linked modal may have opened before the fetches landed — refresh it.
   const refreshOpenDetail = () => { if (openId != null && !veil.hidden) openDetail(openId); };
 
-  fetch('/api/careers', { cache: 'no-store' })
-    .then((r) => (r.ok ? r.json() : null))
-    .then((d) => {
-      if (!d || !Array.isArray(d.careers)) throw new Error('bad careers payload');
-      careersState = 'ok';
-      careers = new Map(d.careers.map((c) => [Number(c.id), c]));
-      let races = 0, titles = 0;
-      for (const c of d.careers) { races += c.races || 0; titles += c.titles || 0; }
-      if (races) {
-        document.getElementById('caption').textContent =
-          `${races.toLocaleString()} race entries recorded · ${titles} championship${titles === 1 ? '' : 's'} decided.`;
-      }
-      render();
-      refreshOpenDetail();
-    })
-    .catch(() => {
-      careersState = 'error';
-      const n = document.getElementById('notice');
-      // With SSR the cards already carry real records; only say so when the
-      // grid would otherwise be placeholders.
-      if (!ssrCards) { n.textContent = 'Career records couldn’t be loaded right now — names and artwork are still here.'; n.hidden = false; render(); }
-      refreshOpenDetail();
-    });
+  // Lifetime records are the server's sum over stored results, so they move
+  // after every race. This page keeps up while it is open: it asks again
+  // when the tab comes back into view and once a minute while it is watched
+  // (a race takes longer than that), and only repaints when a number changed.
+  // The newest answer always wins; a failed refresh keeps the last good one.
+  let careersSeq = 0, careersShown = 0, careersSig = '', careersAskedAt = 0;
+  function loadCareers() {
+    const seq = ++careersSeq;
+    careersAskedAt = Date.now();
+    return fetch('/api/careers', { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (!d || !Array.isArray(d.careers)) throw new Error('bad careers payload');
+        if (seq < careersShown) return;
+        careersShown = seq;
+        const sig = d.careers.map((c) => [c.id, c.races, c.wins, c.podiums, c.titles].join(':')).join(',');
+        if (careersState === 'ok' && sig === careersSig) return; // nothing moved
+        careersSig = sig;
+        careersState = 'ok';
+        careers = new Map(d.careers.map((c) => [Number(c.id), c]));
+        let races = 0, titles = 0;
+        for (const c of d.careers) { races += c.races || 0; titles += c.titles || 0; }
+        if (races) {
+          document.getElementById('caption').textContent =
+            `${races.toLocaleString()} race entries recorded · ${titles} championship${titles === 1 ? '' : 's'} decided.`;
+        }
+        document.getElementById('notice').hidden = true;
+        render();
+        refreshOpenDetail();
+      })
+      .catch(() => {
+        if (careersState === 'ok') return; // keep the records already shown
+        careersState = 'error';
+        const n = document.getElementById('notice');
+        // With SSR the cards already carry real records; only say so when the
+        // grid would otherwise be placeholders.
+        if (!ssrCards) { n.textContent = 'Career records couldn’t be loaded right now — names and artwork are still here.'; n.hidden = false; render(); }
+        refreshOpenDetail();
+      });
+  }
+  loadCareers();
+  const CAREERS_EVERY_MS = 60000;
+  setInterval(() => { if (!document.hidden) loadCareers(); }, CAREERS_EVERY_MS);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && Date.now() - careersAskedAt > 5000) loadCareers(); });
 
   fetch('/api/hall-of-fame', { cache: 'no-store' })
     .then((r) => (r.ok ? r.json() : null))

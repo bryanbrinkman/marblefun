@@ -13,11 +13,15 @@
 //   • Final: 1 race of 5 → the winner is champion, then a new tournament
 //     starts with all 100 marbles back in.
 
+// Who is in or out (public/eligibility.js) and how a search is read
+// (public/marble-search.js) are shared rules: this file only puts them in words.
+
 (function (root, factory) {
-  const api = factory();
-  if (typeof module === 'object' && module.exports) module.exports = api;
+  const node = typeof module === 'object' && module.exports;
+  const api = factory(node ? require('./eligibility.js') : root.Eligibility, node ? require('./marble-search.js') : root.MarbleSearch);
+  if (node) module.exports = api;
   else root.UIModel = api;
-})(typeof self !== 'undefined' ? self : this, function () {
+})(typeof self !== 'undefined' ? self : this, function (Eligibility, MarbleSearch) {
   const MARBLE_COUNT = 100;
 
   // The fixed format, in order. `count` is how many marbles enter the stage.
@@ -61,10 +65,18 @@
   }
 
   // ---- your marble ----------------------------------------------------------
-  // One status for the persistent card, chosen from states the data can back:
-  //   champion | out | racing | next | finalist | advanced | waiting
+  // One status for the persistent card, chosen from states the data can back.
+  // The tag is one of the shared labels (Eligibility.LABELS):
+  //   Champion · Eliminated · Racing now · Up next · Through to final ·
+  //   Wildcard leader · Qualified for semifinals · Awaiting qualifier
+  // and `key` names the same state for styling:
+  //   champion | out | racing | next | finalist | wildcard | advanced | waiting
   // Input (all plain values, computed by the viewer from its model):
   //   standing     'alive' | 'eliminated' | 'champion' | null (unknown)
+  //   stage        its stage from Eligibility.compute() ('qualified',
+  //                'wildcard-leader', 'finalist'…), when known
+  //   wildcard     { timeSec, semisToRun } — the time it holds as fastest
+  //                runner-up and the semifinals still to run, when it leads
   //   racingNow    the marble is in the race on the stage right now
   //   placement    its live position (1-based) when known, else null
   //   finished     it has crossed the line in that live race
@@ -78,22 +90,24 @@
   //                comes next but isn't announced yet, else null
   //   lastResult   { roundKey, rank, label, dnf } of the last race it ran, or null
   //   drawnIn      { semis, final } — rounds it has already been drawn into
-  //   finalDrawn   the final has been drawn (wildcard resolved)
   function yourMarbleStatus(c) {
     const ord = ordinal;
-    if (c.standing === 'champion') return { key: 'champion', tag: 'Champion', line: 'Tournament champion' };
+    const L = Eligibility.LABELS;
+    if (c.standing === 'champion') return { key: 'champion', tag: L.champion, line: 'Tournament champion' };
+    const lr = c.lastResult;
     if (c.standing === 'eliminated') {
-      const lr = c.lastResult;
-      const how = lr ? `${lr.dnf ? 'Did not finish' : ord(lr.rank)} in ${lr.label}` : 'Eliminated';
-      return { key: 'out', tag: 'Out', line: `${how} · back next tournament` };
+      let how = lr ? `${lr.dnf ? 'Did not finish' : ord(lr.rank)} in ${lr.label}` : 'Eliminated';
+      // A semifinal runner-up goes out on the wildcard, not on the race alone.
+      if (lr && lr.roundKey === 'semis' && lr.rank === 2) how += ' · missed the wildcard';
+      return { key: 'out', tag: L.eliminated, line: `${how} · back next tournament` };
     }
     if (c.racingNow) {
       let line = 'Racing now';
       if (c.finished && c.placement) line = `Finished ${ord(c.placement)}`;
       else if (c.placement) line = `Racing now · ${ord(c.placement)}`;
-      return { key: 'racing', tag: 'Racing now', line };
+      return { key: 'racing', tag: L.racing, line };
     }
-    if (c.upNext) return { key: 'next', tag: 'Up next', line: c.nextLabel ? `Up next · ${c.nextLabel}` : 'In the next race' };
+    if (c.upNext) return { key: 'next', tag: L.next, line: c.nextLabel ? `Up next · ${c.nextLabel}` : 'In the next race' };
     // "Current race: 6" (or, between races, "Next race: 7") when it's the same
     // round as the scheduled race, else the other round's short label — never
     // a countdown or an estimate. Same vocabulary as the top bar's
@@ -104,49 +118,37 @@
       const same = sched && r.roundKey === sched.roundKey && r.number != null;
       return ` · ${c.current ? 'Current race' : 'Next race'}: ${same ? r.number : r.short}`;
     };
-    const lr = c.lastResult;
-    if (c.drawnIn && c.drawnIn.final) {
-      const r = c.current || c.next;
-      return { key: 'finalist', tag: 'Finalist', line: `Races in the Final${r && r.roundKey !== 'final' ? nowBit(null) : ''}` };
+    // Where it stands: the shared rule's stage when the viewer passes it,
+    // else read from the same facts (its draws and its last result).
+    const stage = c.stage || (
+      (c.drawnIn && c.drawnIn.final) || (lr && lr.rank === 1 && lr.roundKey === 'semis') ? 'finalist'
+        : lr && lr.roundKey === 'semis' && lr.rank === 2 ? 'wildcard-leader'
+          : (c.scheduled && c.scheduled.roundKey === 'semis') || (lr && lr.rank === 1 && lr.roundKey === 'heats') ? 'qualified'
+            : 'awaiting-qualifier');
+    const held = c.wildcard ? ` (${Eligibility.fmtTime(c.wildcard.timeSec)})` : '';
+    if (stage === 'finalist') {
+      // A confirmed finalist is never just a "semifinalist" again.
+      let line;
+      if (c.drawnIn && c.drawnIn.final) {
+        const r = c.current || c.next;
+        line = `Races in the Final${r && r.roundKey !== 'final' ? nowBit(null) : ''}`;
+      } else if (lr && lr.rank === 1 && lr.roundKey === 'semis') line = `Won ${lr.label} · through to the final`;
+      else line = `Fastest runner-up of the semifinals${held} · takes the wildcard`;
+      return { key: 'finalist', tag: L.finalist, line };
     }
-    if (c.scheduled && c.scheduled.roundKey === 'semis') {
-      return { key: 'advanced', tag: 'Advanced', line: `Races in ${c.scheduled.short}${nowBit(c.scheduled)}` };
+    if (stage === 'wildcard-leader') {
+      const n = c.wildcard ? c.wildcard.semisToRun : 0;
+      const where = lr ? `2nd in ${lr.label} · ` : '';
+      return { key: 'wildcard', tag: L['wildcard-leader'], line: `${where}fastest runner-up so far${held}${n > 0 ? ` · ${n} semifinal${n === 1 ? '' : 's'} to run` : ''}` };
     }
-    if (lr && lr.rank === 1 && lr.roundKey === 'heats') {
-      return { key: 'advanced', tag: 'Advanced', line: `Won ${lr.label} · semifinal draw after all qualifiers${nowBit(null)}` };
+    if (stage === 'qualified') {
+      let line = 'Qualified for the semifinals';
+      if (c.scheduled && c.scheduled.roundKey === 'semis') line = `Races in ${c.scheduled.short}${nowBit(c.scheduled)}`;
+      else if (lr && lr.rank === 1) line = `Won ${lr.label} · semifinal draw after all qualifiers${nowBit(null)}`;
+      return { key: 'advanced', tag: L.qualified, line };
     }
-    if (lr && lr.rank === 1 && lr.roundKey === 'semis') {
-      return { key: 'advanced', tag: 'Advanced', line: `Won ${lr.label} · through to the final` };
-    }
-    if (lr && lr.roundKey === 'semis' && lr.rank === 2 && !c.finalDrawn) {
-      return { key: 'waiting', tag: 'Waiting', line: `2nd in ${lr.label} · wildcard decided after all semifinals` };
-    }
-    if (c.scheduled) {
-      return { key: 'waiting', tag: 'Waiting', line: `Races in ${c.scheduled.short}${nowBit(c.scheduled)}` };
-    }
-    return { key: 'waiting', tag: 'Waiting', line: 'Waiting for its qualifying race' };
-  }
-
-  // ---- standings once the final is drawn ---------------------------------------
-  // The standings a screen holds came with the last result it was sent. The
-  // ones that came with the last semifinal were written BEFORE the final was
-  // drawn, so the runners-up who missed the wildcard still read as "in" — and
-  // no new standings arrive until the final's own result, a whole race later.
-  // From the draw on only the finalists are in: settle the rest here.
-  // `pendingIds` are marbles in a semifinal whose result has not reached this
-  // screen yet (its reveal waits for the local replay): they are left alone,
-  // and settled when it lands. Returns the same array when nothing changes.
-  function settleAfterFinalDraw(standings, finalIds, pendingIds = []) {
-    const inFinal = new Set(finalIds || []);
-    if (!standings || !inFinal.size) return standings;
-    const pending = new Set(pendingIds || []);
-    let changed = false;
-    const out = standings.map((m) => {
-      if (m.status !== 'alive' || inFinal.has(m.id) || pending.has(m.id)) return m;
-      changed = true;
-      return Object.assign({}, m, { status: 'eliminated' });
-    });
-    return changed ? out : standings;
+    if (c.scheduled) return { key: 'waiting', tag: L['awaiting-qualifier'], line: `Races in ${c.scheduled.short}${nowBit(c.scheduled)}` };
+    return { key: 'waiting', tag: L['awaiting-qualifier'], line: 'Waiting for its qualifying race' };
   }
 
   // ---- race header ------------------------------------------------------------
@@ -234,31 +236,26 @@
     return standings.some((m) => m.status === 'alive') ? 'alive' : 'all';
   }
 
-  // What the visitor typed, reduced to what is matched: the "#" is optional
-  // ("#07", "# 7", "07" and "7" all mean marble 7), case never matters.
+  // What the visitor typed, reduced to what is matched — the shared search
+  // rule (public/marble-search.js): the "#" is optional ("#07", "# 7", "07"
+  // and "7" all mean marble 7), case and outer spaces never matter.
   function normalizeQuery(query) {
-    return String(query == null ? '' : query).trim().toLowerCase().replace(/^#\s*/, '').trim();
+    return MarbleSearch.normalize(query);
   }
 
   // Filter + search. `filter` is 'alive' (still competing, including a
   // crowned champion), 'all', or 'racing' / 'next' with `ids` — the lineup's
   // marble ids, whose order the result keeps. A query of digits is a marble
-  // number, padded or not (7, 07, 007); anything else is a case-insensitive
-  // substring of the name.
+  // number, padded or not (7, 07, 007), and that marble comes first; anything
+  // else is a case-insensitive part of the name.
   function filterMarbles(marbles, { filter = 'all', query = '', ids = null } = {}) {
-    const q = normalizeQuery(query);
-    const num = /^\d+$/.test(q) ? Number(q) : null;
     let list = marbles || [];
     if (filter === 'racing' || filter === 'next') {
       const byId = new Map(list.map((m) => [m.id, m]));
       list = (ids || []).map((id) => byId.get(id)).filter(Boolean);
     }
-    return list.filter((m) => {
-      if (filter === 'alive' && m.status !== 'alive' && m.status !== 'champion') return false;
-      if (!q) return true;
-      if (num != null && Number(m.id) === num) return true;
-      return (m.name || '').toLowerCase().includes(q);
-    });
+    if (filter === 'alive') list = list.filter((m) => m.status === 'alive' || m.status === 'champion');
+    return MarbleSearch.filter(list, query);
   }
 
   // Lifetime record for a racer card, from /api/careers. Everything is null
@@ -411,7 +408,6 @@
     stageStrip,
     remainingLine,
     yourMarbleStatus,
-    settleAfterFinalDraw,
     raceHeader,
     ordinal,
     PICKER_TABS,
