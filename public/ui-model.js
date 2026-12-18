@@ -127,6 +127,28 @@
     return { key: 'waiting', tag: 'Waiting', line: 'Waiting for its qualifying race' };
   }
 
+  // ---- standings once the final is drawn ---------------------------------------
+  // The standings a screen holds came with the last result it was sent. The
+  // ones that came with the last semifinal were written BEFORE the final was
+  // drawn, so the runners-up who missed the wildcard still read as "in" — and
+  // no new standings arrive until the final's own result, a whole race later.
+  // From the draw on only the finalists are in: settle the rest here.
+  // `pendingIds` are marbles in a semifinal whose result has not reached this
+  // screen yet (its reveal waits for the local replay): they are left alone,
+  // and settled when it lands. Returns the same array when nothing changes.
+  function settleAfterFinalDraw(standings, finalIds, pendingIds = []) {
+    const inFinal = new Set(finalIds || []);
+    if (!standings || !inFinal.size) return standings;
+    const pending = new Set(pendingIds || []);
+    let changed = false;
+    const out = standings.map((m) => {
+      if (m.status !== 'alive' || inFinal.has(m.id) || pending.has(m.id)) return m;
+      changed = true;
+      return Object.assign({}, m, { status: 'eliminated' });
+    });
+    return changed ? out : standings;
+  }
+
   // ---- race header ------------------------------------------------------------
   // The top bar's heading and its "Race N of 25" counter always describe the
   // SAME race. While a race is announced or running that's the race itself;
@@ -389,6 +411,7 @@
     stageStrip,
     remainingLine,
     yourMarbleStatus,
+    settleAfterFinalDraw,
     raceHeader,
     ordinal,
     PICKER_TABS,

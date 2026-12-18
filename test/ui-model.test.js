@@ -339,4 +339,25 @@ check('replay request: never steals the stage from an imminent live race; nothin
   assert.strictEqual(M.replayRequest({ mode: 'server', rendererState: 'ready', race: null }).action, 'unavailable');
 });
 
+check('standings after the final is drawn: only the finalists stay in; a semifinal still to land here is left alone', () => {
+  const S = [
+    { id: 1, name: 'A', status: 'alive' }, // semifinal winner, in the final
+    { id: 2, name: 'B', status: 'alive' }, // wildcard, in the final
+    { id: 3, name: 'C', status: 'alive' }, // runner-up who missed the wildcard
+    { id: 4, name: 'D', status: 'eliminated' },
+    { id: 5, name: 'E', status: 'alive' }, // racing in a semifinal whose result is not on this screen yet
+  ];
+  const out = M.settleAfterFinalDraw(S, [1, 2], [5]);
+  assert.deepStrictEqual(out.map((m) => m.status), ['alive', 'alive', 'eliminated', 'eliminated', 'alive']);
+  assert.strictEqual(S[2].status, 'alive', 'the input is not changed');
+  assert.deepStrictEqual(M.settleAfterFinalDraw(out, [1, 2], []).map((m) => m.status), ['alive', 'alive', 'eliminated', 'eliminated', 'eliminated'], 'settled once its result lands');
+  assert.strictEqual(M.settleAfterFinalDraw(S, [], []), S, 'no final drawn: untouched');
+  const done = M.settleAfterFinalDraw(S, [1, 2, 3, 5], []);
+  assert.strictEqual(done, S, 'nothing to settle: the same array back');
+  // and the card then tells the runner-up the truth
+  const line = M.yourMarbleStatus(Object.assign({}, base, { standing: out[2].status, lastResult: { roundKey: 'semis', rank: 2, label: 'Semifinal 4' }, finalDrawn: true }));
+  assert.strictEqual(line.key, 'out');
+  assert.ok(/2nd in Semifinal 4/.test(line.line), line.line);
+});
+
 console.log(`\n${passed} checks passed`);

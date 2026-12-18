@@ -167,6 +167,7 @@ async function startReplay(race) {
     } else if ((!tvMode && !keptManual) || hadTarget) setCameraChoice('auto', { quiet: true });
     else if (tvMode && _director) _director.reset();
   } catch {}
+  _camSettledRace = race.key; // from here the game's camera is this race's own (syncCamUI)
 
   // Replay audit: record that this race was started with its broadcast seed,
   // and that the game actually applied it. `want` should always equal `got`.
@@ -1495,9 +1496,14 @@ function closePicker() {
   if (!ov || ov.hidden) return;
   ov.hidden = true;
   picker.cheer = false;
-  if (_pickerOpener && document.contains(_pickerOpener)) { try { _pickerOpener.focus(); } catch {} }
-  _pickerOpener = null;
   renderHero();
+  // Focus goes back to whatever opened the picker — unless that has gone (the
+  // intro's button leaves with the intro): then to the "your marble" card,
+  // which is where the same choice lives from now on. Never to nowhere.
+  const shown = (n) => !!n && document.contains(n) && n.getClientRects().length > 0;
+  const back = shown(_pickerOpener) ? _pickerOpener : [...document.querySelectorAll('#myMarble button')].find(shown) || el('menuBtn');
+  _pickerOpener = null;
+  try { if (back) back.focus({ preventScroll: true }); } catch {}
 }
 function surpriseMe() {
   // Only ever from what is on screen: on "Racing Now" that is the five racers.
@@ -2093,6 +2099,15 @@ function hideMoment() {
       if (e.target === box) hideMoment();
     });
 }
+// The standings on this screen are as old as the last result it was sent:
+// once the final is drawn, bring them up to the draw (UI.settleAfterFinalDraw).
+function settleStandings() {
+  const fin = model.rounds.find((r) => r.key === 'final');
+  if (!fin || !model.standings) return;
+  const ids = (races) => races.flatMap((r) => (r.roster || []).map((s) => s.marbleId));
+  const pending = [...model.racesByKey.values()].filter((r) => r.roundKey === 'semis' && !r.result);
+  model.standings = UI.settleAfterFinalDraw(model.standings, ids(fin.races), ids(pending));
+}
 function aliveCount() {
   return model.standings.filter((m) => m.status === 'alive').length;
 }
@@ -2101,6 +2116,7 @@ function aliveCount() {
 function applyRaceResult(race, msg) {
   if (race) race.result = msg.result;
   model.standings = msg.standings;
+  settleStandings(); // a semifinal's result can land after the final was drawn
   justRevealed = msg.raceKey;
   renderAll();
   justRevealed = null;
@@ -2213,6 +2229,7 @@ function onMessage(msg) {
     case 'round_built':
       if (msg.round) {
         for (const race of msg.round.races) upsertRace(race);
+        settleStandings(); // the final's draw settles who is still in
         renderAll();
         onRoundBuilt(model.rounds.find((r) => r.key === msg.round.key));
       }
@@ -3073,6 +3090,7 @@ const _director = window.TvDirector ? new window.TvDirector.Director() : null;
 let followCamOn = false;
 let camChoice = 'auto'; // auto | follow | overview | action | top | split
 let _camChoiceRace = null; // the race a manual camera was chosen for (its key)
+let _camSettledRace = null; // the race whose start has put its cameras on (startReplay)
 function setTvMode(on) {
   tvMode = !!on;
   try { sessionStorage.setItem('mrTv', tvMode ? '1' : '0'); } catch {}
@@ -3170,7 +3188,13 @@ function syncCamUI() {
   // A keyboard shortcut inside the game is a manual choice too: reflect it.
   if (!tvMode) {
     const map = { chase: 'follow', overview: 'overview', action: 'action', top: 'top', split: 'split' };
-    if (map[cam] && map[cam] !== camChoice && !(cam === 'chase' && camChoice === 'follow')) { camChoice = map[cam]; followCamOn = camChoice === 'follow'; if (!followCamOn) camTargetId = null; }
+    // Not while a follow camera chosen for a race is still waiting for that
+    // race to be on this stage (a reload mid-race, or a countdown): the game
+    // sits on its overview until the marbles are on the course, and that is
+    // not a choice — the race's start puts the follow camera on.
+    const waitRace = _camChoiceRace != null && _camSettledRace !== _camChoiceRace ? model.racesByKey.get(_camChoiceRace) : null;
+    const followWaiting = camChoice === 'follow' && cam === 'overview' && !!waitRace && !waitRace.result;
+    if (!followWaiting && map[cam] && map[cam] !== camChoice && !(cam === 'chase' && camChoice === 'follow')) { camChoice = map[cam]; followCamOn = camChoice === 'follow'; if (!followCamOn) camTargetId = null; }
   }
   const pop = el('camPop');
   if (pop)
@@ -3275,9 +3299,11 @@ function setRendererState(next) {
       _replayMode = 'recorded';
       el('replayChipText').textContent = `▶ Replay · ${raceLabel(_replayRace)} · recorded result`;
     } else if (next === 'ready' && _replayMode === 'recorded') {
+      // End the recorded replay properly (chip, panel) before asking for the
+      // 3D one: if the live race is too close by now the request is declined,
+      // and nothing of the replay may be left on screen over the live race.
       const r = _replayRace;
-      replaying = false;
-      _replayRace = null;
+      stopReplay(false);
       setTimeout(() => startReplayOf(r), 0);
     }
   }
