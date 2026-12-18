@@ -26,6 +26,8 @@
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <link rel="manifest" href="/site.webmanifest" />
     <link rel="stylesheet" href="viewer.css" />
+    <!-- ?art=1: the page opens as the artwork, with no interface to flash first (art-mode.js takes over). -->
+    <script>if (/[?&]art=(1|true|on|yes)(&|$)/i.test(location.search)) document.documentElement.classList.add('art-on');</script>
     <script type="application/ld+json">
     {
       "@context": "https://schema.org",
@@ -136,6 +138,7 @@
       <div class="mp-group">Watch</div>
       <button class="mp-item" id="mpHow" role="menuitem">How it works</button>
       <button class="mp-item" id="mpReplay" role="menuitem" hidden>Watch the last race again</button>
+      <button class="mp-item mp-art" id="mpArt" role="menuitem">Art Mode <span class="mp-state">A</span></button>
       <div class="mp-group">Explore</div>
       <a class="mp-item" href="/gallery" role="menuitem">Marble gallery</a>
       <a class="mp-item" href="/champions" role="menuitem">Champions archive</a>
@@ -174,10 +177,15 @@
         <span><b>Auto-follow my marble</b><small id="cpAutoHint">Switch to the follow camera whenever my marble races</small></span>
         <span class="cp-state" id="cpAutoState">Off</span>
       </button>
+      <!-- Art Mode: the race as a film, with no interface at all (art-mode.js). -->
+      <button class="cp-art" id="cpArt">
+        <span><b>Art Mode</b><small>A cinematic camera and nothing else on screen</small></span>
+        <kbd>A</kbd>
+      </button>
       <details class="cp-more" id="cpMore">
         <summary>More camera options</summary>
         <div class="cp-list">
-          <button class="cp-mode small" data-mode="action" aria-pressed="false"><b>Action</b><small>Tracks the front of the race</small><kbd>A</kbd></button>
+          <button class="cp-mode small" data-mode="action" aria-pressed="false"><b>Action</b><small>Tracks the front of the race</small><kbd>F</kbd></button>
           <button class="cp-mode small" data-mode="top" aria-pressed="false"><b>Top</b><small>Straight down</small><kbd>T</kbd></button>
           <button class="cp-mode small" data-mode="split" aria-pressed="false"><b>Split view</b><small>Four angles at once</small><kbd>X</kbd></button>
         </div>
@@ -185,14 +193,15 @@
       <details class="cp-kbd">
         <summary>Keyboard shortcuts</summary>
         <dl class="cp-keys">
+          <div><dt>A</dt><dd>Art Mode</dd></div>
           <div><dt>O</dt><dd>Overview</dd></div>
-          <div><dt>A</dt><dd>Action</dd></div>
+          <div><dt>F</dt><dd>Action</dd></div>
           <div><dt>C</dt><dd>Follow (chase)</dd></div>
           <div><dt>T</dt><dd>Top</dd></div>
           <div><dt>X</dt><dd>Split view</dd></div>
           <div><dt>S</dt><dd>Sound</dd></div>
         </dl>
-        <p class="cp-kbd-note">Shortcuts work while the race has focus (click or tap it first).</p>
+        <p class="cp-kbd-note">Camera shortcuts work while the race has focus (click or tap it first). A works anywhere.</p>
       </details>
       <div class="cp-now" id="cpNow"></div>
     </div>
@@ -379,12 +388,63 @@
     </div>
     <div class="cel-preview-tag" id="celPreviewTag" hidden aria-hidden="true">Preview · made-up result</div>
 
+    <!-- ================= ART MODE ============================================== -->
+    <!-- The race as an uninterrupted artwork (art-mode.js). While it is on,
+         everything above is faded away and the game directs its own camera.
+         What remains: a transparent layer over the picture (a click or a tap
+         on it brings the small panel; it also hides the pointer), the panel
+         itself, and an optional signature. -->
+    <div class="art-catch" id="artCatch" hidden></div>
+    <div class="art-sig" id="artSig" hidden aria-hidden="true">MarbleRun.fun</div>
+    <div class="art-panel" id="artPanel" hidden role="dialog" aria-label="Art Mode settings">
+      <div class="ap-head">
+        <span class="ap-title">Art Mode</span>
+        <button class="ap-btn ap-exit" id="apExit">Exit <kbd>A</kbd></button>
+      </div>
+      <div class="ap-row">
+        <span class="ap-l" id="apPaceL">Pacing</span>
+        <div class="ap-seg" role="radiogroup" aria-labelledby="apPaceL" data-key="pace">
+          <button role="radio" data-v="relaxed">Relaxed</button>
+          <button role="radio" data-v="cinematic">Cinematic</button>
+          <button role="radio" data-v="dynamic">Dynamic</button>
+        </div>
+      </div>
+      <div class="ap-row">
+        <span class="ap-l" id="apCamL">Camera</span>
+        <div class="ap-seg" role="radiogroup" aria-labelledby="apCamL" data-key="camera">
+          <button role="radio" data-v="balanced">Balanced</button>
+          <button role="radio" data-v="architecture">Architecture</button>
+          <button role="radio" data-v="action">Marble action</button>
+        </div>
+      </div>
+      <div class="ap-row">
+        <span class="ap-l" id="apSoundL">Sound</span>
+        <div class="ap-seg" role="radiogroup" aria-labelledby="apSoundL" data-key="sound">
+          <button role="radio" data-v="silent">Silent</button>
+          <button role="radio" data-v="natural">Marble sounds</button>
+        </div>
+      </div>
+      <div class="ap-row ap-toggles" role="group" aria-label="Display">
+        <button class="ap-tog" id="apFs" aria-pressed="false">Fullscreen</button>
+        <button class="ap-tog" id="apBlur" data-key="blur" aria-pressed="true">Lens blur</button>
+        <button class="ap-tog" id="apQuality" aria-pressed="true">High quality</button>
+        <button class="ap-tog" id="apSig" data-key="signature" aria-pressed="false">Signature</button>
+        <button class="ap-tog" id="apWake" data-key="wake" aria-pressed="false" hidden>Keep screen awake</button>
+      </div>
+      <div class="ap-foot">
+        <button class="ap-btn" id="apCopy">Copy link</button>
+        <span class="ap-hint">Esc hides this · A exits · F fullscreen</span>
+      </div>
+    </div>
+
     <script src="event-state.js"></script>
     <script src="ui-model.js"></script>
     <script src="celebration-model.js"></script>
     <script src="celebration.js"></script>
     <script src="tournament-core.js"></script>
     <script src="tv-director.js"></script>
+    <script src="art-director.js"></script>
     <script src="viewer.js"></script>
+    <script src="art-mode.js"></script>
   </body>
 </html>

@@ -34,7 +34,10 @@ function celCan3d() {
   }
 }
 // Sounds are made by the game's own audio (and only with sound switched on).
+// Art Mode (art-mode.js) is the picture alone: no cards, no celebration sounds.
+const celArtOn = () => document.documentElement.classList.contains('art-on');
 function celSfx(name, o) {
+  if (celArtOn()) return;
   try {
     const p = celPresent();
     if (p) p.sfx(name, o);
@@ -487,6 +490,7 @@ function celOnResult(race) {
   if (celSeen(tag)) return;
   celMarkSeen(tag);
   if (replaying) return; // watching a replay: the live result is on the board, not over the replay
+  if (celArtOn()) return; // Art Mode: no result cards
   const vm = celResultVm({ race });
   celQueueResult(vm);
 }

@@ -655,6 +655,7 @@ function watchLeadChanges(prog) {
 function showToast(text, color, marbleId = null, holdMs = 2600) {
   const t = el('raceToast');
   if (!t) return;
+  if (document.documentElement.classList.contains('art-on')) return; // Art Mode: nothing over the picture
   t.innerHTML = (color || marbleId != null ? swatchHtml(marbleId, color) : '') + esc(text);
   t.hidden = false;
   t.classList.remove('show');

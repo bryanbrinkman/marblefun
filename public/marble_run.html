@@ -25,6 +25,8 @@
   /* Embedded, the host page owns the loading screen (it reads window.__boot
      for progress); the game's own overlay would only stack under it. */
   html.embed #loadingOverlay { display: none !important; }
+  /* Art Mode: nothing but the picture. */
+  html.art #topMenu, html.art #ui, html.art #splitLabels { display: none !important; }
   html, body {
     width: 100%; height: 100%; overflow: hidden;
     /* Light blue (top) to light tan (bottom) sky gradient. Canvas is transparent so
@@ -294,6 +296,9 @@
     backdrop-filter: blur(6px);
     -webkit-backdrop-filter: blur(6px);
   }
+  /* Art Mode on the low tier: a thinner, lighter hint of the lens — the shots
+     vary too much for two heavy bands to suit them all. */
+  html.art .tsStrip { height: 22%; backdrop-filter: blur(3px); -webkit-backdrop-filter: blur(3px); }
   .tsTop {
     top: 0;
     /* Mask: fully visible at top (full blur), fades to transparent at bottom of strip */
@@ -462,6 +467,8 @@
 </div>
 
 <script src="vendor/three.min.js"></script>
+<script src="art-director.js"></script>
+<script src="art-camera.js"></script>
 <script>
 
 // Visible on-page error reporting — if something throws during init, we want to
@@ -815,7 +822,7 @@ function syncEnvironment() {
   _envOn = want;
   const env = want ? _skinEnvMap() : null;
   scene.environment = env;
-  scene.environmentIntensity = 0.34;
+  scene.environmentIntensity = ART.on ? 0.4 : 0.34; // Art Mode: a little more reflection in the glass
   ambient.intensity = (env ? 0.15 : 0.38) * LIGHT_UNITS;
 }
 
@@ -855,7 +862,7 @@ function measureWorld(each) {
     b.setFromObject(o);
     if (b.isEmpty()) continue;
     box.union(b);
-    if (each) each(b);
+    if (each) each(b, o);
   }
   return box;
 }
@@ -2399,6 +2406,15 @@ function updateConstructIntro() {
   _introObjs.length = w;
   if (!w) _introActive = false;
 }
+// A material goes with its course. So does its texture when the texture was
+// made for this course alone (the felt, the finish banner, the podium's
+// numbers: marked perCourse where they are created) — shared and cached
+// textures stay. Without this every new course left a handful of textures on
+// the GPU, which adds up over a day of races.
+function _freeCourseMaterial(m) {
+  if (m.map && m.map.userData && m.map.userData.perCourse) m.map.dispose();
+  m.dispose();
+}
 function clearWorld() {
   // Clear any tracked occlusion-ghost refs — the meshes are about to be disposed.
   _ghostedMeshes.clear();
@@ -2418,8 +2434,8 @@ function clearWorld() {
     obj.traverse(child => {
       if (child.geometry) child.geometry.dispose();
       if (child.material) {
-        if (Array.isArray(child.material)) child.material.forEach(m => m.dispose());
-        else child.material.dispose();
+        if (Array.isArray(child.material)) child.material.forEach(_freeCourseMaterial);
+        else _freeCourseMaterial(child.material);
       }
     });
   }
@@ -2992,6 +3008,7 @@ function makeFeltTexture() {
   // Build a fresh THREE.CanvasTexture from the cached canvas so each caller can set
   // its own repeat/offset without affecting other meshes.
   const tex = new THREE.CanvasTexture(_feltSourceCanvas);
+  tex.userData.perCourse = true; // freed with the course (clearWorld)
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
   tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
@@ -4798,6 +4815,7 @@ function buildFinishLine() {
     }
   }
   const tex = new THREE.CanvasTexture(canvas);
+  tex.userData.perCourse = true; // freed with the course (clearWorld)
   tex.magFilter = THREE.NearestFilter;
   tex.minFilter = THREE.NearestFilter;
 
@@ -5193,8 +5211,14 @@ function applyMarbleSkin(m) {
       _texLoader = _texLoader || new THREE.TextureLoader();
       _texLoader.setCrossOrigin('anonymous');
       _texLoader.load(skin.img, (tex) => {
-        if (!m.mesh || !m.mesh.material) return;
+        // The picture belongs to this marble alone: it is freed when the
+        // marble is replaced, re-dressed or cleared — and straight away if it
+        // arrives after any of those (it used to stay on the GPU for good,
+        // five more every race).
+        if (m.dead || !m.mesh || !m.mesh.material || !_marbleSkins || _marbleSkins[m.name] !== skin) { tex.dispose(); return; }
+        tex.userData.skin = true;
         const mat = m.mesh.material;
+        if (mat.map && mat.map !== tex && mat.map.userData && mat.map.userData.skin) mat.map.dispose();
         mat.map = tex;
         mat.color.set(0xffffff);
         _brightenSkinMaterial(mat); // self-illuminate so it doesn't darken at distance
@@ -5457,6 +5481,7 @@ function _removeLaneMarker(m) {
 }
 function updateLaneMarkers() {
   if (typeof marbles === 'undefined' || !marbles || !marbles.length) return;
+  if (ART.on) { for (const m of marbles) if (m.laneMarker) m.laneMarker.visible = false; return; } // Art Mode shows no markers
   // Keep a readable on-screen size when the camera is far out: never smaller
   // than ~8 px tall, otherwise true world size (the overview would shrink a
   // fixed cone to a speck).
@@ -5538,12 +5563,15 @@ function _removeGloss(m) {
   m.gloss = null;
 }
 const _gRight = new THREE.Vector3(), _gUp = new THREE.Vector3(), _gFwd = new THREE.Vector3();
+// The camera the frame is drawn from: Art Mode's own, or the usual one.
+function _viewCam() { return ART.on && ART.cam ? ART.cam : camera; }
 function updateGloss() {
   if (typeof marbles === 'undefined' || !marbles.length) return;
   // Camera basis: right, up, and toward-the-camera (ortho: constant per frame).
-  _gRight.setFromMatrixColumn(camera.matrixWorld, 0);
-  _gUp.setFromMatrixColumn(camera.matrixWorld, 1);
-  _gFwd.setFromMatrixColumn(camera.matrixWorld, 2);
+  const vc = _viewCam();
+  _gRight.setFromMatrixColumn(vc.matrixWorld, 0);
+  _gUp.setFromMatrixColumn(vc.matrixWorld, 1);
+  _gFwd.setFromMatrixColumn(vc.matrixWorld, 2);
   const r = CONFIG.marbleRadius;
   for (const m of marbles) {
     const s = m.gloss;
@@ -5579,7 +5607,10 @@ function _clearSkin(m) {
   const mat = m.mesh.material;
   if (mat) {
     mat.visible = true;
-    if (mat.map) { mat.map = null; mat.needsUpdate = true; }
+    if (mat.map) {
+      if (mat.map.userData && mat.map.userData.skin) mat.map.dispose();
+      mat.map = null; mat.needsUpdate = true;
+    }
   }
 }
 
@@ -5610,7 +5641,7 @@ function _ensureFollowMarker() {
   return _followMarker;
 }
 function updateFollowMarker() {
-  if (!_followLane) { if (_followMarker) _followMarker.visible = false; return; }
+  if (!_followLane || ART.on) { if (_followMarker) _followMarker.visible = false; return; }
   const m = marbles.find((x) => x.name === _followLane);
   if (!m || !m.mesh || m.onPodium) { if (_followMarker) _followMarker.visible = false; return; }
   const mk = _ensureFollowMarker();
@@ -5774,6 +5805,9 @@ function createMarbles() {
   // course between races) can't leave a ghost set of marbles stranded at the
   // start line.
   for (const m of marbles) {
+    m.dead = true; // a skin picture still downloading for it is dropped on arrival
+    const map = m.mesh && m.mesh.material && m.mesh.material.map;
+    if (map && map.userData && map.userData.skin) { map.dispose(); m.mesh.material.map = null; }
     if (m.mesh && m.mesh.parent) m.mesh.parent.remove(m.mesh);
     if (m.shadowBlob && m.shadowBlob.parent) m.shadowBlob.parent.remove(m.shadowBlob);
     _removeLaneMarker(m);
@@ -6101,7 +6135,9 @@ const BUILD_STEPS = [
     scene.updateMatrixWorld(true);
     if (!SIM_ONLY && !window.__headlessNoGL) {
       const fitter = overviewFitter();
-      const world = measureWorld((b) => fitter.add(b));
+      // (Art Mode's camera keeps a box for every piece, for its sight lines.)
+      artBoxesBegin();
+      const world = measureWorld((b, o) => { fitter.add(b); artBoxAdd(b, o); });
       fitShadowsToWorld(world);
       const fit = fitter.result(world);
       if (fit) {
@@ -7262,6 +7298,7 @@ function buildPodium() {
     ctx.textBaseline = 'middle';
     ctx.fillText(String(rank), 128, 138);
     const tex = new THREE.CanvasTexture(canvas);
+    tex.userData.perCourse = true; // freed with the course (clearWorld)
     tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
     const label = new THREE.Mesh(new THREE.PlaneGeometry(medalR * 2, medalR * 2), new THREE.MeshBasicMaterial({ map: tex, transparent: true, toneMapped: false }));
     label.position.set(x, medalY, frontZ + 0.05);
@@ -7557,6 +7594,8 @@ let _podiumCamT = 0; // seconds the finish camera has been on the podium (drives
 let _panToStartZoom = 1.0;
 
 function updateCamera(dt) {
+  // Art Mode directs its own camera (art-camera.js); the views below stand by.
+  if (ART.on) { artUpdate(dt); return; }
   // Once the first winner is home and the podium is up, the finish is one
   // shot: the slow push-in on the winners below. Every follow camera stands
   // down here (and setCamMode refuses to re-engage one until the next race),
@@ -7911,7 +7950,7 @@ function updateCamera(dt) {
 let zoomFactor = 1.0;
 window.addEventListener('wheel', (e) => {
   e.preventDefault();
-  if (STATE.actionCam || STATE.chaseCam) return;
+  if (STATE.actionCam || STATE.chaseCam || ART.on) return;
   const factor = Math.exp(e.deltaY * 0.001);
   zoomFactor = Math.max(0.05, Math.min(3.0, zoomFactor * factor));
   updateOrthoCamera();
@@ -7942,7 +7981,7 @@ const DRAG_YAW_SIGN = -1;
 let _podiumUserYaw = false;
 
 function _beginDrag(clientX, clientY, button = 0) {
-  if (STATE.actionCam || STATE.chaseCam) return;
+  if (STATE.actionCam || STATE.chaseCam || ART.on) return;
   if (button === 2) {
     // Right mouse = pan the scene
     panning = true;
@@ -8434,6 +8473,8 @@ window.marbleAPI = {
   // | 'top'. 'action' is the first tracking (follow) camera. Purely visual —
   // does not affect the deterministic sim.
   setCamera(mode) {
+    // While Art Mode directs the camera the request is kept for when it ends.
+    if (ART.on) { ART.resumeMode = mode; return; }
     if (typeof setCamMode === 'function') setCamMode(mode);
   },
   // Label the marbles in the in-race leaderboard by competitor name instead of
@@ -8503,7 +8544,8 @@ window.marbleAPI = {
   // Toggle (or force) the 4-way split view from the host viewer's control bar.
   // Cosmetic only.
   setSplit(on) {
-    const want = on === undefined ? !STATE.splitScreen : !!on;
+    const want = on === undefined ? !(ART.on ? ART.resumeSplit : STATE.splitScreen) : !!on;
+    if (ART.on) { ART.resumeSplit = want; return; }
     STATE.splitScreen = want;
     const l = document.getElementById('splitLabels');
     if (l) l.style.display = want ? 'block' : 'none';
@@ -8652,7 +8694,11 @@ window.marbleAPI = {
     if (gen !== undefined && gen !== null && Number.isFinite(Number(gen))) {
       SEEDS.gen = Math.max(COURSE_GEN_MIN, Math.min(COURSE_GEN_LATEST, Math.round(Number(gen))));
     }
+    // Art Mode holds the outgoing view on screen through the rebuild and
+    // dissolves into a wide shot of the new course (art-camera.js).
+    artCourseLeaving();
     restartBtn.click();
+    artCourseArrived();
   },
   courseGenLatest: COURSE_GEN_LATEST,
   // ---- dev / test harness (not used by the tournament host) ---------------
@@ -8820,6 +8866,9 @@ window.marbleAPI = {
     };
   },
 };
+// Art Mode: the cinematic camera (art-camera.js). enter/exit, its settings,
+// and the shot controls used by the preview tool.
+window.marbleAPI.art = artApi;
 
 // Camera toggle: switches between the close follow-cam (engages on release) and the
 // overview ortho cam. The pre-action overview state is saved so toggling back returns
@@ -8857,11 +8906,12 @@ function setTiltShift(on) {
 // the screen. Only one of them is ever on.
 let _lensBroken = false;
 let _lensStripsOn = null;
+function _lensWanted() { return ART.on ? !!ART.opts.blur : _tiltShiftOn; } // Art Mode has its own lens setting
 function _lensInRenderer() {
-  return _tiltShiftOn && !_lowQ && !_lensBroken && !STATE.splitScreen && !STATE.trailMode && !window.__headlessNoGL;
+  return _lensWanted() && !_lowQ && !_lensBroken && !STATE.splitScreen && !STATE.trailMode && !window.__headlessNoGL;
 }
 function _syncLensStrips() {
-  const on = _tiltShiftOn && !STATE.trailMode && (_lowQ || _lensBroken || !!window.__headlessNoGL);
+  const on = _lensWanted() && !STATE.trailMode && (_lowQ || _lensBroken || !!window.__headlessNoGL);
   if (on === _lensStripsOn) return;
   _lensStripsOn = on;
   const ts = document.getElementById('tiltShift');
@@ -8906,16 +8956,19 @@ function _buildLens(w, h) {
   tri.setAttribute('position', new THREE.BufferAttribute(new Float32Array([-1, -1, 0, 3, -1, 0, -1, 3, 0]), 3));
   const lens = { value: new THREE.Vector4() };   // near, far, focus distance, depth scale (world units)
   const maxR = { value: 6 };                      // widest blur radius, in full-resolution pixels
+  const persp = { value: 0 };                     // 1 when the view is a perspective one (Art Mode's camera)
   const COC = `
-    uniform vec4 uLens; uniform float uMaxR;
+    uniform vec4 uLens; uniform float uMaxR; uniform float uPersp;
     float cocOf(float d) {
-      float z = uLens.x + d * (uLens.y - uLens.x);
+      // Depth-buffer value to distance along the view: linear for the
+      // orthographic camera, hyperbolic for a perspective one.
+      float z = uPersp > 0.5 ? (uLens.x * uLens.y) / (uLens.y - d * (uLens.y - uLens.x)) : uLens.x + d * (uLens.y - uLens.x);
       return uMaxR * smoothstep(0.12, 0.66, abs(z - uLens.z) / uLens.w);
     }`;
   const blurMat = new THREE.RawShaderMaterial({
     glslVersion: THREE.GLSL3,
     depthTest: false, depthWrite: false,
-    uniforms: { tColor: { value: sceneRT.texture }, tDepth: { value: sceneRT.depthTexture }, uPx: { value: new THREE.Vector2() }, uLod: { value: 0 }, uLens: lens, uMaxR: maxR },
+    uniforms: { tColor: { value: sceneRT.texture }, tDepth: { value: sceneRT.depthTexture }, uPx: { value: new THREE.Vector2() }, uLod: { value: 0 }, uLens: lens, uMaxR: maxR, uPersp: persp },
     vertexShader: `in vec3 position; out vec2 vUv;
       void main() { vUv = position.xy * 0.5 + 0.5; gl_Position = vec4(position.xy, 0.0, 1.0); }`,
     fragmentShader: `precision highp float; precision highp sampler2D;
@@ -8945,7 +8998,7 @@ function _buildLens(w, h) {
   });
   const outMat = new THREE.ShaderMaterial({
     depthTest: false, depthWrite: false, toneMapped: false,
-    uniforms: { tColor: { value: sceneRT.texture }, tDepth: { value: sceneRT.depthTexture }, tBlur: { value: blurRT.textures[0] }, tSpread: { value: blurRT.textures[1] }, uLens: lens, uMaxR: maxR },
+    uniforms: { tColor: { value: sceneRT.texture }, tDepth: { value: sceneRT.depthTexture }, tBlur: { value: blurRT.textures[0] }, tSpread: { value: blurRT.textures[1] }, uLens: lens, uMaxR: maxR, uPersp: persp },
     vertexShader: `varying vec2 vUv;
       void main() { vUv = position.xy * 0.5 + 0.5; gl_Position = vec4(position.xy, 0.0, 1.0); }`,
     fragmentShader: `varying vec2 vUv;
@@ -8960,7 +9013,7 @@ function _buildLens(w, h) {
   });
   const mk = (mat) => { const sc = new THREE.Scene(); const m = new THREE.Mesh(tri, mat); m.frustumCulled = false; sc.add(m); return sc; };
   return {
-    w, h, sceneRT, blurRT, lens, maxR, blurMat, outMat, tri,
+    w, h, sceneRT, blurRT, lens, maxR, persp, blurMat, outMat, tri,
     blurScene: mk(blurMat), outScene: mk(outMat), cam: new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1),
     checked: false,
   };
@@ -8998,9 +9051,19 @@ function renderWithLens(cam, sc = scene, focusAt = null) {
     // all. Scaled so the same share of the screen stays sharp either way
     // (1 at the classic 35° overview).
     const cot = Math.sqrt(Math.max(0, 1 - _lensV.y * _lensV.y)) / Math.max(0.05, -_lensV.y);
-    const reach = (cam.top - cam.bottom) * Math.min(4, Math.max(0.7, cot / 1.414));
+    let reach, spread = 0.0085;
+    if (cam.isPerspectiveCamera) {
+      // Art Mode's lens: what counts as "near the focus" is a share of the
+      // focus distance, as with a real one — a close subject gets a shallow
+      // field, a view of the whole table stays sharp throughout. ART.dof
+      // (0–1) is how wide the shot wants the aperture.
+      const dof = Math.max(0, Math.min(1, ART.dof));
+      reach = Math.max(0.6, _lensFocus * (2.3 - 1.75 * dof));
+      spread = 0.006 + 0.0045 * dof;
+    } else reach = (cam.top - cam.bottom) * Math.min(4, Math.max(0.7, cot / 1.414));
+    L.persp.value = cam.isPerspectiveCamera ? 1 : 0;
     L.lens.value.set(cam.near, cam.far, _lensFocus, reach);
-    L.maxR.value = Math.max(2, h * 0.0085);
+    L.maxR.value = Math.max(2, h * spread);
     L.blurMat.uniforms.uPx.value.set(1 / w, 1 / h);
     L.blurMat.uniforms.uLod.value = Math.min(3, Math.max(0, Math.log2(L.maxR.value * 0.3)));
     renderer.setRenderTarget(L.sceneRT);
@@ -9067,7 +9130,7 @@ function _ensureAudio() {
 // Works for both the ortho overview and the follow cams.
 const _panRight = new THREE.Vector3();
 function _panForPos(pos) {
-  _panRight.setFromMatrixColumn(camera.matrixWorld, 0);
+  _panRight.setFromMatrixColumn(_viewCam().matrixWorld, 0);
   const dx = (pos.x - cameraTarget.x) * _panRight.x + (pos.z - cameraTarget.z) * _panRight.z;
   return Math.max(-0.8, Math.min(0.8, dx / 22));
 }
@@ -9440,7 +9503,7 @@ function _playTone(freq, when, dur, vol, pan) {
 }
 // Winner: quick C-E-G fanfare. Everyone else: one ding stepping down with rank.
 function playFinishSound(rank, pan) {
-  if (!_soundEnabled || _silentSim) return;
+  if (!_soundEnabled || _silentSim || ART.on) return; // Art Mode's sound is the marbles and the wood only
   const ctx = _ensureAudio();
   if (!ctx) return;
   const now = ctx.currentTime;
@@ -10033,6 +10096,16 @@ function renderSplitScreen() {
 window.addEventListener('keydown', (e) => {
   // Don't capture when typing in an input/textarea
   if (e.target && /input|textarea|select/i.test(e.target.tagName)) return;
+  // Embedded in the viewer, A and Escape belong to Art Mode there (the key
+  // was pressed with the race in focus). While Art Mode is on, the camera is
+  // directed: none of the shortcuts below apply.
+  if (document.documentElement.classList.contains('embed') && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    const isA = e.key === 'a' || e.key === 'A';
+    if (isA || (ART.on && (e.key === 'Escape' || e.key === 'f' || e.key === 'F'))) {
+      try { if (window.parent !== window && typeof window.parent.__artKey === 'function') { window.parent.__artKey(isA ? 'a' : e.key); return; } } catch (err) { /* not our viewer */ }
+    }
+  }
+  if (ART.on) return;
 
   if (e.key === 'c' || e.key === 'C') {
     toggleChaseCam();
@@ -10760,11 +10833,12 @@ function perfSend(force) {
 let _busyUntil = 0, _paintedAt = 0, _camZoomSeen = 0;
 const _camPosSeen = new THREE.Vector3(), _camQuatSeen = new THREE.Quaternion();
 function _cameraMoved() {
-  const moved = _camZoomSeen !== zoomFactor || !_camPosSeen.equals(camera.position) || !_camQuatSeen.equals(camera.quaternion) ||
+  const vc = _viewCam();
+  const moved = _camZoomSeen !== zoomFactor || !_camPosSeen.equals(vc.position) || !_camQuatSeen.equals(vc.quaternion) ||
     _camSizeSeen !== window.innerWidth * 100000 + window.innerHeight;
   _camZoomSeen = zoomFactor;
-  _camPosSeen.copy(camera.position);
-  _camQuatSeen.copy(camera.quaternion);
+  _camPosSeen.copy(vc.position);
+  _camQuatSeen.copy(vc.quaternion);
   _camSizeSeen = window.innerWidth * 100000 + window.innerHeight;
   return moved;
 }
@@ -11428,6 +11502,7 @@ function _showPoseSpotlight(t) {
 
 function _showStart(kind, opts) {
   if (!_showCan() || (kind !== 'ceremony' && kind !== 'spotlight')) return false;
+  if (kind === 'ceremony' && !SHOW.kind) artStageChange(); // Art Mode dissolves into the podium scene
   _showStop();
   const S = SHOW;
   try {
@@ -11457,6 +11532,7 @@ function _showStart(kind, opts) {
 function _showStop() {
   const S = SHOW;
   if (!S.kind) return;
+  if (S.kind === 'ceremony' && S.scene && S.cam) artStageChange(); // …and back out of it
   S.token++; // anything still loading for this show is dropped when it lands
   for (const w of S.skinModels) {
     // Clones of a cached model: their materials are ours, the geometry and
@@ -11481,7 +11557,7 @@ function _showTick(now) {
   S.t = S.t0 + ((now - S.startedAt) / 1000) * S.speed;
   if (S.t > S.endAt) { _showStop(); return; }
   if (S.kind === 'ceremony') {
-    if (!S.opts.muted) _showCuesCeremony(S.prevT, S.t);
+    if (!S.opts.muted && !ART.on) _showCuesCeremony(S.prevT, S.t); // Art Mode's podium is wordless and without fanfare
     _showPoseCeremony(S.opts.freezeAt != null ? Math.min(S.t, S.opts.freezeAt) : S.t);
   } else _showPoseSpotlight(S.t);
 }
@@ -11647,33 +11723,41 @@ function animate() {
   _syncLensStrips();
   syncEnvironment();
 
+  // Between races, with the camera at rest, only flags and markers stir:
+  // paint those frames at 30 a second instead of every one.
+  if (SHOW.kind !== 'ceremony') {
+    const busy = updateShadows(now) || _cameraMoved() || STATE.splitScreen || STATE.trailMode || !!SHOW.kind || marbles.some((m) => m.podiumAnim);
+    if (busy) _busyUntil = now + 800;
+    else if (now > _busyUntil && now - _paintedAt < 30) return;
+  }
+  _paintedAt = now;
+  _paintStage(frameTime);
+}
+// Draw the frame: the ceremony when it has the stage, otherwise the course
+// from the camera in charge (Art Mode's, or the usual one).
+function _paintStage(frameTime) {
   // A ceremony has the whole stage: the course is not drawn until it ends.
   if (SHOW.kind === 'ceremony') {
-    _paintedAt = now;
     _showRenderFull();
     return;
   }
-
-  // Between races, with the camera at rest, only flags and markers stir:
-  // paint those frames at 30 a second instead of every one.
-  const busy = updateShadows(now) || _cameraMoved() || STATE.splitScreen || STATE.trailMode || !!SHOW.kind || marbles.some((m) => m.podiumAnim);
-  if (busy) _busyUntil = now + 800;
-  else if (now > _busyUntil && now - _paintedAt < 30) return;
-  _paintedAt = now;
-
+  const cam = _viewCam();
   if (STATE.splitScreen) {
     // Split-screen mode: snapshot all 4 cam-mode states, then render the scene
     // 4 times into a 2x2 grid of viewports.
     updateSplitCameras(frameTime);
     renderSplitScreen();
   } else if (_lensInRenderer()) {
-    renderWithLens(camera);
+    renderWithLens(cam, scene, ART.on ? ART.focus : null);
   } else {
     if (_lens) _disposeLens(); // blur switched off or tier dropped: give the memory back
-    renderer.render(scene, camera);
+    renderer.render(scene, cam);
   }
   if (SHOW.kind === 'spotlight') _showRenderInset();
 }
+// Art Mode's dissolves copy the canvas; where the browser does not keep the
+// last frame (preserveDrawingBuffer off) it is drawn again first.
+function _artPaintNow() { _paintStage(0); }
 
 animate();
 
@@ -11681,6 +11765,34 @@ window.addEventListener('resize', () => {
   updateOrthoCamera();
   renderer.setSize(window.innerWidth, window.innerHeight);
 });
+
+// A lost graphics context (the GPU was reset, the tab was parked for a long
+// time): three.js restores the scene's own resources by itself; what was
+// drawn into off-screen targets is gone for good and is made again here.
+// `window.__glLost` tells the host a restore is pending.
+if (renderer.domElement && renderer.domElement.addEventListener) {
+  renderer.domElement.addEventListener('webglcontextlost', () => { window.__glLost = performance.now(); });
+  renderer.domElement.addEventListener('webglcontextrestored', () => {
+    window.__glLost = 0;
+    _disposeLens();
+    // The baked reflection environment: make it again and hand it to every
+    // material that held the old one.
+    try {
+      const old = _skinEnv;
+      _skinEnv = null; _skinEnvTried = false; _envOn = null;
+      const fresh = old ? _skinEnvMap() : null;
+      if (old) {
+        scene.traverse((o) => {
+          if (!o.material) return;
+          (Array.isArray(o.material) ? o.material : [o.material]).forEach((m) => { if (m.envMap === old) { m.envMap = fresh; m.needsUpdate = true; } });
+        });
+        if (old.dispose) old.dispose();
+      }
+    } catch (e) { /* the scene simply goes without reflections */ }
+    _shadowsDirty = true;
+    _busyUntil = performance.now() + 1500;
+  });
+}
 </script>
 
 </body>

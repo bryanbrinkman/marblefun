@@ -940,3 +940,72 @@ body.cer-on .bottom-bar, body.cer-on .race-board, body.cer-on .prerace, body.cer
   .mm-cam { min-height: 36px; }
   .seg-btn { min-height: 42px; }
 }
+
+/* ================= ART MODE =================================================
+   html.art-on: the race as a picture and nothing else (art-mode.js). Every
+   piece of interface fades out and stops taking input; the stage is already
+   edge to edge underneath. Leaving fades the main chrome back in. */
+html.art-on .topbar, html.art-on .bottom-bar, html.art-on .race-board, html.art-on .prerace, html.art-on .race-toast,
+html.art-on .pick-card, html.art-on .replay-chip, html.art-on .moment, html.art-on .hero, html.art-on .cel, html.art-on .cer,
+html.art-on .modal-veil, html.art-on .drawer, html.art-on .menu-pop, html.art-on .cam-pop, html.art-on .tv-static,
+html.art-on .cel-preview-tag, html.art-on .stage-overlay, html.art-on .noscript-note {
+  opacity: 0 !important; visibility: hidden !important; pointer-events: none !important;
+  transition: opacity 0.45s ease, visibility 0s linear 0.45s !important;
+}
+/* While a course loads there is only a quiet dark field: no logo, no text, no bar. */
+html.art-on .ss-loading { background: #05070c; }
+html.art-on .ss-loading > * { display: none; }
+@keyframes artUiIn { from { opacity: 0; } }
+html.art-leaving .topbar, html.art-leaving .bottom-bar, html.art-leaving .race-board, html.art-leaving .prerace, html.art-leaving .hero { animation: artUiIn 0.5s ease both; }
+
+/* The picture takes the pointer: a click or tap brings the panel, and the
+   cursor is hidden unless the mouse has just moved. */
+.art-catch { position: fixed; inset: 0; z-index: 80; cursor: none; touch-action: none; -webkit-tap-highlight-color: transparent; user-select: none; -webkit-user-select: none; }
+.art-catch.cursor { cursor: default; }
+.art-catch[hidden] { display: none; }
+.art-sig { position: fixed; right: max(18px, var(--safe-r)); bottom: calc(14px + var(--safe-b)); z-index: 81; pointer-events: none; font-size: 0.6875rem; font-weight: 600; letter-spacing: 0.14em; color: rgba(255, 255, 255, 0.5); text-shadow: 0 1px 3px rgba(0, 0, 0, 0.45); }
+.art-sig[hidden] { display: none; }
+.art-panel {
+  position: fixed; left: 50%; bottom: calc(18px + var(--safe-b)); z-index: 82; width: min(460px, calc(100vw - 24px)); max-height: calc(100vh - 36px); overflow-y: auto;
+  padding: 12px 14px 12px; border-radius: 14px; color: var(--text); background: rgba(13, 16, 23, 0.8); border: 1px solid rgba(255, 255, 255, 0.1); box-shadow: 0 12px 40px rgba(0, 0, 0, 0.45);
+  -webkit-backdrop-filter: blur(14px) saturate(1.15); backdrop-filter: blur(14px) saturate(1.15);
+  opacity: 0; transform: translate(-50%, 8px); pointer-events: none; transition: opacity 0.28s ease, transform 0.28s ease; outline: none;
+}
+.art-panel.show { opacity: 1; transform: translate(-50%, 0); pointer-events: auto; }
+.art-panel[hidden] { display: none; }
+.ap-head, .ap-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.ap-head { margin-bottom: 8px; }
+.ap-foot { margin-top: 10px; }
+.ap-title { font-size: 0.6875rem; font-weight: 800; letter-spacing: 0.18em; text-transform: uppercase; color: var(--muted); }
+.ap-row { display: grid; grid-template-columns: 58px minmax(0, 1fr); align-items: center; gap: 10px; margin-top: 6px; }
+.ap-l { font-size: 0.75rem; font-weight: 700; color: var(--muted); }
+.ap-seg { display: flex; gap: 2px; padding: 2px; border-radius: 9px; background: rgba(255, 255, 255, 0.07); }
+.ap-seg button { flex: 1 1 0; min-width: 0; min-height: 34px; padding: 4px 6px; border: 0; border-radius: 7px; background: transparent; color: var(--muted); font: inherit; font-size: 0.8125rem; font-weight: 700; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ap-seg button:hover { color: var(--text); }
+.ap-seg button[aria-checked='true'] { background: rgba(255, 255, 255, 0.17); color: #fff; }
+.ap-toggles { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.ap-tog, .ap-btn { min-height: 34px; padding: 4px 12px; border-radius: 999px; border: 1px solid rgba(255, 255, 255, 0.15); background: transparent; color: var(--muted); font: inherit; font-size: 0.78125rem; font-weight: 700; cursor: pointer; white-space: nowrap; }
+.ap-tog[hidden] { display: none; }
+.ap-tog:hover, .ap-btn:hover { color: var(--text); border-color: rgba(255, 255, 255, 0.3); }
+.ap-tog[aria-pressed='true'] { background: rgba(255, 255, 255, 0.17); color: #fff; border-color: rgba(255, 255, 255, 0.32); }
+.ap-btn { color: var(--text); }
+.ap-btn kbd, .mp-art .mp-state, .cp-art kbd { font: 800 0.6875rem/1 ui-monospace, Menlo, Consolas, monospace; color: var(--muted); background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 3px 5px; }
+.ap-btn kbd { margin-left: 4px; background: rgba(255, 255, 255, 0.08); border-color: rgba(255, 255, 255, 0.16); }
+.ap-hint { font-size: 0.6875rem; color: var(--muted); text-align: right; }
+.art-panel button:focus-visible { outline: 2px solid var(--gold); outline-offset: 1px; }
+.mp-art .mp-state { margin-left: auto; }
+.cp-art { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; margin-top: 6px; padding: 9px 12px; min-height: 48px; text-align: left; cursor: pointer; border-radius: var(--radius-s); border: 1px solid var(--line); background: linear-gradient(100deg, rgba(255, 207, 92, 0.1), rgba(124, 196, 255, 0.08)); }
+.cp-art b { display: block; font-size: 0.875rem; font-weight: 800; }
+.cp-art small { display: block; font-size: 0.75rem; color: var(--muted); line-height: 1.35; }
+.cp-art:hover { background: var(--panel-3); }
+@media (pointer: coarse) {
+  .ap-seg button, .ap-tog, .ap-btn { min-height: 44px; }
+  .ap-hint { display: none; }
+}
+@media (max-width: 420px) {
+  .ap-row { grid-template-columns: 1fr; gap: 3px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  html.art-on .topbar, html.art-on .bottom-bar, .art-panel { transition: none !important; }
+  html.art-leaving .topbar, html.art-leaving .bottom-bar, html.art-leaving .race-board, html.art-leaving .prerace, html.art-leaving .hero { animation: none; }
+}

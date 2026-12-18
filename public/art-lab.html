@@ -1,0 +1,305 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="robots" content="noindex, nofollow" />
+<title>Art Mode shot lab (development)</title>
+<style>
+  :root { color-scheme: dark; --bg: #0c0f15; --panel: #141a26; --line: #2a3448; --text: #eef2f8; --muted: #a3afc4; --gold: #ffcf5c; --bad: #ff8a7a; --good: #35d07f; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font: 13px/1.4 system-ui, -apple-system, Segoe UI, Roboto, sans-serif; }
+  body { display: grid; grid-template-columns: 318px minmax(0, 1fr); }
+  aside { overflow-y: auto; padding: 12px; border-right: 1px solid var(--line); background: var(--panel); }
+  h1 { font-size: 14px; margin: 0 0 2px; }
+  .sub { color: var(--muted); font-size: 12px; margin: 0 0 10px; }
+  fieldset { border: 1px solid var(--line); border-radius: 8px; margin: 0 0 10px; padding: 8px 10px 10px; min-width: 0; }
+  legend { padding: 0 6px; font-size: 11px; font-weight: 800; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+  .row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 6px; }
+  .row:first-of-type { margin-top: 0; }
+  label { color: var(--muted); font-size: 12px; }
+  button, select, input[type='number'], input[type='text'] { font: inherit; color: var(--text); background: #1c2333; border: 1px solid var(--line); border-radius: 6px; min-height: 30px; padding: 3px 9px; }
+  button { cursor: pointer; font-weight: 700; }
+  button:hover { background: #262f43; }
+  button[aria-pressed='true'] { border-color: var(--gold); color: var(--gold); }
+  button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px solid var(--gold); outline-offset: 1px; }
+  input[type='number'], input[type='text'] { width: 104px; }
+  input[type='range'] { flex: 1; min-width: 120px; }
+  pre { margin: 6px 0 0; padding: 8px; border-radius: 6px; background: #0a0d14; border: 1px solid var(--line); font: 11px/1.45 ui-monospace, Menlo, Consolas, monospace; white-space: pre-wrap; word-break: break-word; }
+  .sight { display: grid; grid-template-columns: 1fr auto; gap: 2px 10px; margin-top: 6px; font-size: 12px; }
+  .sight b.ok { color: var(--good); } .sight b.bad { color: var(--bad); } .sight b.na { color: var(--muted); }
+  main { position: relative; display: flex; align-items: center; justify-content: center; padding: 14px; min-width: 0; min-height: 0; overflow: hidden; }
+  #box { position: relative; background: #05070c; box-shadow: 0 0 0 1px var(--line), 0 20px 60px rgba(0, 0, 0, 0.5); }
+  #box iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; display: block; }
+  #tag { position: absolute; left: 8px; top: 8px; padding: 3px 8px; border-radius: 6px; background: rgba(10, 13, 20, 0.7); font: 11px/1.3 ui-monospace, Menlo, Consolas, monospace; pointer-events: none; }
+  #refuse { grid-column: 1 / -1; padding: 40px; max-width: 60ch; }
+  @media (max-width: 760px) { body { grid-template-columns: 1fr; grid-template-rows: auto 60vh; } aside { border-right: 0; border-bottom: 1px solid var(--line); max-height: 40vh; } }
+</style>
+</head>
+<body>
+<aside id="tools" hidden>
+  <h1>Art Mode shot lab</h1>
+  <p class="sub">Development tool. Drives the same camera the site uses (<code>marbleAPI.art</code>) on any course.</p>
+
+  <fieldset>
+    <legend>Course</legend>
+    <div class="row">
+      <label for="seed">Track seed</label>
+      <input id="seed" type="number" min="0" step="1" value="12345" />
+      <button id="load" title="Reload the frame on this seed">Load</button>
+      <button id="rand" title="Reload on a random seed">Random</button>
+    </div>
+    <div class="row">
+      <label for="tier">Quality</label>
+      <select id="tier"><option value="">auto</option><option value="full">full</option><option value="mid">mid</option><option value="low">low</option></select>
+      <label for="aspect">Frame</label>
+      <select id="aspect">
+        <option value="16:9">16:9</option><option value="9:16">9:16 portrait</option><option value="1:1">1:1</option>
+        <option value="21:9">21:9 ultrawide</option><option value="4:3">4:3 tablet</option><option value="3:4">3:4 tablet portrait</option><option value="fill">fill</option>
+      </select>
+    </div>
+  </fieldset>
+
+  <fieldset>
+    <legend>Shots</legend>
+    <div class="row" id="shots"></div>
+    <div class="row">
+      <button id="auto" aria-pressed="true" title="Let the director choose">Director</button>
+      <button id="next" title="Cut to the director's next shot">Next shot</button>
+      <button id="cycle" aria-pressed="false" title="Every shot type in turn, 6 s each">Cycle all</button>
+    </div>
+    <div class="row">
+      <label for="pace">Pacing</label>
+      <select id="pace"><option>relaxed</option><option selected>cinematic</option><option>dynamic</option></select>
+      <label for="pref">Prefers</label>
+      <select id="pref"><option>balanced</option><option>architecture</option><option>action</option></select>
+    </div>
+    <div class="row">
+      <label for="speed">Camera speed <b id="speedV">1.0×</b></label>
+      <input id="speed" type="range" min="0.25" max="4" step="0.05" value="1" />
+    </div>
+    <div class="row">
+      <label><input id="blur" type="checkbox" checked /> Lens blur</label>
+      <label for="dseed">Director seed</label>
+      <input id="dseed" type="number" min="0" step="1" placeholder="random" style="width:84px" />
+    </div>
+  </fieldset>
+
+  <fieldset>
+    <legend>Race and transitions</legend>
+    <div class="row">
+      <button id="count" title="Tell the camera a start is 8 s away, then open the gate">Countdown + race</button>
+      <button id="race" title="Open the gate now">Race now</button>
+    </div>
+    <div class="row">
+      <button id="course" title="Replace the course the way the tournament does (dissolve)">New course</button>
+      <button id="cer" title="The championship podium scene with made-up marbles">Ceremony</button>
+      <button id="loop" aria-pressed="false" title="Countdown, race, hold, new course — over and over">Tournament loop</button>
+    </div>
+    <div class="row"><span id="loopState" class="sub" style="margin:0"></span></div>
+  </fieldset>
+
+  <fieldset>
+    <legend>Sight lines and state</legend>
+    <div class="sight" id="sight"></div>
+    <pre id="state">waiting for the game…</pre>
+  </fieldset>
+</aside>
+<main id="stage" hidden>
+  <div id="box"><iframe id="game" title="Game" allow="fullscreen"></iframe><div id="tag"></div></div>
+</main>
+<div id="refuse" hidden>
+  <h1>Art Mode shot lab</h1>
+  <p>This is a development tool and only runs on a local server. On the site, Art Mode is in the menu, on the <kbd>A</kbd> key, or at <a href="/?art=1">/?art=1</a>.</p>
+</div>
+<script src="art-director.js"></script>
+<script>
+(function () {
+  'use strict';
+  const DEV = /^(localhost|127\.0\.0\.1|\[::1\]|.*\.local)$/.test(location.hostname);
+  const $ = (id) => document.getElementById(id);
+  if (!DEV) { $('refuse').hidden = false; return; }
+  $('tools').hidden = false; $('stage').hidden = false;
+
+  const frame = $('game');
+  const api = () => { try { return frame.contentWindow && frame.contentWindow.marbleAPI; } catch (e) { return null; } };
+  const art = () => { const a = api(); return a && a.art ? a.art : null; };
+  const SHOTS = window.ArtDirector.SHOTS;
+  let lock = null, cycle = 0, cycleAt = 0, loop = null, raceN = 1;
+  const rnd = () => (Math.random() * 0xffffffff) >>> 0;
+
+  // ---- the frame, in the chosen shape -------------------------------------------
+  function fit() {
+    const m = $('stage').getBoundingClientRect();
+    const W = m.width - 28, H = m.height - 28;
+    const v = $('aspect').value;
+    let w = W, h = H;
+    if (v !== 'fill') {
+      const [a, b] = v.split(':').map(Number);
+      const r = a / b;
+      if (W / H > r) { h = H; w = H * r; } else { w = W; h = W / r; }
+    }
+    $('box').style.width = Math.round(w) + 'px';
+    $('box').style.height = Math.round(h) + 'px';
+  }
+  function load(seed) {
+    const s = (Number(seed) >>> 0) || 1;
+    $('seed').value = s;
+    const q = $('tier').value;
+    stopLoop();
+    frame.src = `marble_run.html?embed=1&track=${s}&race=${s ^ 77}` + (q ? '&q=' + q : '');
+    entered = false;
+  }
+  let entered = false;
+  function opts() { return { pace: $('pace').value, camera: $('pref').value, blur: $('blur').checked, sound: 'silent' }; }
+  function ready() {
+    const a = api();
+    if (!a || !a.art || !a.courseInfo) return false;
+    try { return !a.courseInfo().building && !a.isConstructing(); } catch (e) { return false; }
+  }
+  function ensure() {
+    if (!ready()) return false;
+    const r = art();
+    if (!r.active()) {
+      const ds = $('dseed').value;
+      r.seed(ds === '' ? null : Number(ds) >>> 0);
+      r.speed(Number($('speed').value));
+      r.enter(opts());
+      if (lock) r.lock(lock);
+      entered = true;
+    }
+    return true;
+  }
+
+  // ---- shots --------------------------------------------------------------------
+  SHOTS.forEach((t) => {
+    const b = document.createElement('button');
+    b.textContent = t; b.dataset.shot = t; b.setAttribute('aria-pressed', 'false');
+    b.title = 'Cut to this shot and stay on it';
+    b.addEventListener('click', () => setLock(t, true));
+    $('shots').appendChild(b);
+  });
+  function setLock(t, cut) {
+    lock = t;
+    if (!cycleAt || cut === 'user') stopCycle();
+    document.querySelectorAll('#shots button').forEach((b) => b.setAttribute('aria-pressed', b.dataset.shot === t ? 'true' : 'false'));
+    $('auto').setAttribute('aria-pressed', t ? 'false' : 'true');
+    if (!ensure()) return;
+    art().lock(t);
+    if (cut) art().next(t || undefined);
+  }
+  function stopCycle() { cycleAt = 0; $('cycle').setAttribute('aria-pressed', 'false'); }
+  $('auto').addEventListener('click', () => { stopCycle(); setLock(null, true); });
+  $('next').addEventListener('click', () => { if (ensure()) art().next(lock || undefined); });
+  $('cycle').addEventListener('click', () => {
+    if (cycleAt) { stopCycle(); return; }
+    cycle = 0; cycleAt = Date.now() - 6000;
+    $('cycle').setAttribute('aria-pressed', 'true');
+  });
+  ['pace', 'pref', 'blur'].forEach((id) => $(id).addEventListener('change', () => { if (ensure()) art().set(opts()); }));
+  $('speed').addEventListener('input', () => {
+    const k = Number($('speed').value);
+    $('speedV').textContent = k.toFixed(2).replace(/0$/, '') + '×';
+    if (ensure()) art().speed(k);
+  });
+  $('dseed').addEventListener('change', () => { if (ensure()) { const v = $('dseed').value; art().seed(v === '' ? null : Number(v) >>> 0); } });
+
+  // ---- course, race, transitions ------------------------------------------------
+  $('load').addEventListener('click', () => load($('seed').value));
+  $('rand').addEventListener('click', () => load(rnd()));
+  $('tier').addEventListener('change', () => load($('seed').value));
+  $('aspect').addEventListener('change', fit);
+  window.addEventListener('resize', fit);
+
+  function startRace() { if (ensure()) { art().cue(0); api().startRace(rnd()); raceN++; } }
+  function countdown(ms) {
+    if (!ensure()) return;
+    art().cue(ms);
+    return setTimeout(startRace, ms);
+  }
+  function newCourse() {
+    if (!ensure()) return;
+    const s = rnd();
+    $('seed').value = s;
+    api().newCourse(s, api().courseGenLatest);
+  }
+  function ceremony() {
+    if (!ensure()) return;
+    const p = api().present;
+    if (p.active()) { p.stop(); return; }
+    p.start('ceremony', {
+      podium: [{ rank: 1, color: '#e9b949' }, { rank: 2, color: '#6fb1e8' }, { rank: 3, color: '#e0745c' }],
+      palette: ['#e9b949', '#6fb1e8', '#e0745c', '#7ecb8f'], mine: false, t: 0, speed: 1,
+    });
+    setTimeout(() => { try { if (p.active() === 'ceremony') p.stop(); } catch (e) {} }, 16000);
+  }
+  $('race').addEventListener('click', startRace);
+  $('count').addEventListener('click', () => countdown(8000));
+  $('course').addEventListener('click', newCourse);
+  $('cer').addEventListener('click', ceremony);
+
+  // The tournament in miniature: countdown → race → hold on the finish → new
+  // course → …, with a ceremony after every fourth race.
+  function stopLoop() {
+    if (!loop) return;
+    clearTimeout(loop.t); loop = null;
+    $('loop').setAttribute('aria-pressed', 'false'); $('loopState').textContent = '';
+  }
+  function loopStep(phase) {
+    if (!loop) return;
+    loop.phase = phase;
+    const say = (s) => { $('loopState').textContent = `loop: race ${loop.n} · ${s}`; };
+    if (phase === 'count') { say('countdown'); art().cue(7000); loop.t = setTimeout(() => loopStep('race'), 7000); }
+    else if (phase === 'race') { say('racing'); art().cue(0); api().startRace(rnd()); loop.started = Date.now(); loop.t = setTimeout(() => loopStep('wait'), 4000); }
+    else if (phase === 'wait') {
+      let done = false;
+      try { const n = api().getProgress().length; done = n > 0 && api().getResults().length >= n; } catch (e) {}
+      // The lab's races are not the server's: give up on a slow one after two minutes.
+      if (done || Date.now() - loop.started > 120000) { say('finish'); loop.t = setTimeout(() => loopStep(loop.n % 4 === 0 ? 'cer' : 'course'), 9000); }
+      else loop.t = setTimeout(() => loopStep('wait'), 1000);
+    } else if (phase === 'cer') { say('ceremony'); ceremony(); loop.t = setTimeout(() => loopStep('course'), 17500); }
+    else if (phase === 'course') { say('new course'); loop.n++; newCourse(); loop.t = setTimeout(() => loopStep('built'), 1500); }
+    else if (phase === 'built') { if (ready()) loopStep('count'); else loop.t = setTimeout(() => loopStep('built'), 500); }
+  }
+  $('loop').addEventListener('click', () => {
+    if (loop) return stopLoop();
+    if (!ensure()) return;
+    loop = { n: 1, t: 0, phase: '', started: 0 };
+    $('loop').setAttribute('aria-pressed', 'true');
+    loopStep('count');
+  });
+
+  // ---- readout ------------------------------------------------------------------
+  function mark(v, goodWhen) { return v == null ? '<b class="na">n/a</b>' : `<b class="${v === goodWhen ? 'ok' : 'bad'}">${v}</b>`; }
+  setInterval(() => {
+    if (!ensure()) { $('state').textContent = 'waiting for the game…'; return; }
+    if (cycleAt && Date.now() - cycleAt >= 6000) {
+      cycleAt = Date.now();
+      const t = SHOTS[cycle++ % SHOTS.length];
+      lock = t;
+      document.querySelectorAll('#shots button').forEach((b) => b.setAttribute('aria-pressed', b.dataset.shot === t ? 'true' : 'false'));
+      $('auto').setAttribute('aria-pressed', 'false');
+      art().lock(t); art().next(t);
+    }
+    let s;
+    try { s = art().state(); } catch (e) { $('state').textContent = String(e); return; }
+    const sh = s.shot || {};
+    $('tag').textContent = `${sh.type || '—'}${sh.variant ? ' · ' + sh.variant : ''} · ${s.phase} · ${sh.t != null ? sh.t.toFixed(1) : '0'}/${sh.dur != null ? Number(sh.dur).toFixed(1) : '?'} s${s.lock ? ' · locked' : ''}`;
+    const g = s.sight || {};
+    $('sight').innerHTML =
+      `<span>Camera inside geometry</span>${mark(g.inside, false)}` +
+      `<span>Subject marble in view</span>${mark(g.subject, true)}` +
+      `<span>Focus point unobstructed</span>${mark(g.focus, true)}` +
+      `<span>Height above the table</span><b class="${g.aboveTable != null && g.aboveTable < 0.9 ? 'bad' : 'ok'}">${g.aboveTable != null ? g.aboveTable : 'n/a'}</b>` +
+      `<span>Candidate views rejected</span><b>${s.stats && s.stats.rejected != null ? s.stats.rejected : 0}</b>` +
+      `<span>Cuts for a blocked view</span><b>${s.stats && s.stats.blockedCuts != null ? s.stats.blockedCuts : 0}</b>` +
+      `<span>Fallback shots used</span><b>${s.stats && s.stats.fallbacks != null ? s.stats.fallbacks : 0}</b>`;
+    $('state').textContent = JSON.stringify({ shot: s.shot, camera: s.camera, course: s.course, render: s.render, stats: s.stats, opts: s.opts, speed: s.speed, rate: s.rate }, null, 1);
+  }, 250);
+
+  fit();
+  load(new URLSearchParams(location.search).get('track') || $('seed').value);
+})();
+</script>
+</body>
+</html>
