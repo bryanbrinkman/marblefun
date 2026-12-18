@@ -364,6 +364,14 @@ function celShowResult(vm, plan) {
     if (ok) {
       _cel.spot = true;
       card.classList.add('has-3d');
+      // The card is still easing into place: keep the 3D window on it until it has settled.
+      const c = _cel, until = performance.now() + 600;
+      const follow = () => {
+        if (_cel !== c) return;
+        celSyncRect();
+        if (performance.now() < until) requestAnimationFrame(follow);
+      };
+      requestAnimationFrame(follow);
     }
   }
   if (motion) {
