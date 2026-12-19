@@ -7950,6 +7950,7 @@ function updateCamera(dt) {
 let zoomFactor = 1.0;
 window.addEventListener('wheel', (e) => {
   e.preventDefault();
+  artYield(); // between races the art camera is only borrowed: a zoom takes it back
   if (STATE.actionCam || STATE.chaseCam || ART.on) return;
   const factor = Math.exp(e.deltaY * 0.001);
   zoomFactor = Math.max(0.05, Math.min(3.0, zoomFactor * factor));
@@ -7980,7 +7981,11 @@ const DRAG_YAW_SIGN = -1;
 // keeps its push-in but stops steering the yaw for the rest of that finish.
 let _podiumUserYaw = false;
 
+// Between races the art camera is only borrowed: a real drag (not a click or
+// a tap) takes it back, and then carries on as the drag it was.
+let _artDragFrom = null;
 function _beginDrag(clientX, clientY, button = 0) {
+  _artDragFrom = ART.on && ART.interlude ? { x: clientX, y: clientY, button } : null;
   if (STATE.actionCam || STATE.chaseCam || ART.on) return;
   if (button === 2) {
     // Right mouse = pan the scene
@@ -7998,6 +8003,12 @@ function _beginDrag(clientX, clientY, button = 0) {
   }
 }
 function _continueDrag(clientX, clientY) {
+  if (_artDragFrom) {
+    const f = _artDragFrom;
+    if ((clientX - f.x) * (clientX - f.x) + (clientY - f.y) * (clientY - f.y) < 64) return;
+    _artDragFrom = null;
+    if (artYield()) _beginDrag(f.x, f.y, f.button);
+  }
   if (panning) {
     // Track whether the right-click actually MOVED. If the user just right-clicks
     // without dragging, we want the browser context menu to appear (so they can
@@ -8025,7 +8036,7 @@ function _continueDrag(clientX, clientY) {
   camPitch = Math.max(15, Math.min(75, dragStartPitch - dy * 0.2));
 }
 let _rightDragMoved = false;
-function _endDrag() { dragging = false; panning = false; }
+function _endDrag() { dragging = false; panning = false; _artDragFrom = null; }
 
 window.addEventListener('mousedown', (e) => {
   if (e.button === 2) _rightDragMoved = false;
@@ -8064,6 +8075,8 @@ window.addEventListener('touchstart', (e) => {
   } else if (e.touches.length === 2) {
     // Stop any in-progress rotation drag and start pinch tracking
     dragging = false;
+    _artDragFrom = null;
+    artYield(); // a pinch takes the between-race camera back
     const t0 = e.touches[0], t1 = e.touches[1];
     _pinchStartDist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
     _pinchStartZoom = zoomFactor;
@@ -8076,7 +8089,7 @@ let _pinchStartDist = 0;
 let _pinchStartZoom = 1;
 window.addEventListener('touchmove', (e) => {
   if (e.target.closest('button')) return;
-  if (e.touches.length === 1 && dragging) {
+  if (e.touches.length === 1 && (dragging || _artDragFrom)) {
     // If the finger moved more than a small threshold, it's no longer a tap.
     if (!_tapMoved) {
       const dx = e.touches[0].clientX - _tapStartX;
@@ -8906,7 +8919,7 @@ function setTiltShift(on) {
 // the screen. Only one of them is ever on.
 let _lensBroken = false;
 let _lensStripsOn = null;
-function _lensWanted() { return ART.on ? !!ART.opts.blur : _tiltShiftOn; } // Art Mode has its own lens setting
+function _lensWanted() { return ART.on && !ART.interlude ? !!ART.opts.blur : _tiltShiftOn; } // Art Mode has its own lens setting; the between-race camera uses the visitor's
 function _lensInRenderer() {
   return _lensWanted() && !_lowQ && !_lensBroken && !STATE.splitScreen && !STATE.trailMode && !window.__headlessNoGL;
 }
@@ -9503,7 +9516,7 @@ function _playTone(freq, when, dur, vol, pan) {
 }
 // Winner: quick C-E-G fanfare. Everyone else: one ding stepping down with rank.
 function playFinishSound(rank, pan) {
-  if (!_soundEnabled || _silentSim || ART.on) return; // Art Mode's sound is the marbles and the wood only
+  if (!_soundEnabled || _silentSim || (ART.on && !ART.interlude)) return; // Art Mode's sound is the marbles and the wood only
   const ctx = _ensureAudio();
   if (!ctx) return;
   const now = ctx.currentTime;
@@ -10101,11 +10114,14 @@ window.addEventListener('keydown', (e) => {
   // directed: none of the shortcuts below apply.
   if (document.documentElement.classList.contains('embed') && !e.ctrlKey && !e.metaKey && !e.altKey) {
     const isA = e.key === 'a' || e.key === 'A';
-    if (isA || (ART.on && (e.key === 'Escape' || e.key === 'f' || e.key === 'F'))) {
+    if (isA || (ART.on && !ART.interlude && (e.key === 'Escape' || e.key === 'f' || e.key === 'F'))) {
       try { if (window.parent !== window && typeof window.parent.__artKey === 'function') { window.parent.__artKey(isA ? 'a' : e.key); return; } } catch (err) { /* not our viewer */ }
     }
   }
-  if (ART.on) return;
+  if (ART.on && !ART.interlude) return;
+  // The between-race camera: a camera key takes the camera back first; the
+  // other switches (sound, blur, glass…) just work.
+  if (ART.on && (/^[cxtoaf]$/i.test(e.key) || ((e.key === 'Z' || e.key === 'z') && e.shiftKey))) artYield();
 
   if (e.key === 'c' || e.key === 'C') {
     toggleChaseCam();
@@ -11557,7 +11573,7 @@ function _showTick(now) {
   S.t = S.t0 + ((now - S.startedAt) / 1000) * S.speed;
   if (S.t > S.endAt) { _showStop(); return; }
   if (S.kind === 'ceremony') {
-    if (!S.opts.muted && !ART.on) _showCuesCeremony(S.prevT, S.t); // Art Mode's podium is wordless and without fanfare
+    if (!S.opts.muted && !(ART.on && !ART.interlude)) _showCuesCeremony(S.prevT, S.t); // Art Mode's podium is wordless and without fanfare
     _showPoseCeremony(S.opts.freezeAt != null ? Math.min(S.t, S.opts.freezeAt) : S.t);
   } else _showPoseSpotlight(S.t);
 }

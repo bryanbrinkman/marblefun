@@ -356,5 +356,53 @@ check('replay request: never steals the stage from an imminent live race; nothin
   assert.strictEqual(M.replayRequest({ mode: 'server', rendererState: 'ready', race: null }).action, 'unavailable');
 });
 
+// ---- the art camera between races -------------------------------------------
+// A gap: a tournament is known, nothing is racing, replaying or being celebrated
+// on this stage, and the last finish has had its moment.
+const GAP = { enabled: true, yielded: false, rendererState: 'ready', artMode: false, replaying: false, stageBusy: false, pendingResult: false, known: true, raceStarted: false, msToGate: 20000, paused: false, sinceResultMs: 9000 };
+const between = (over) => M.betweenRaceCamera(Object.assign({}, GAP, over));
+check('between races: the art camera has the gap, and knows when the next gate opens', () => {
+  assert.deepStrictEqual(between({}), { on: true, why: 'gap', cueMs: 20000 });
+  // Nothing scheduled yet (the few seconds before the next race is announced,
+  // an intermission, a server with no tournament running): still a gap.
+  assert.deepStrictEqual(between({ msToGate: null }), { on: true, why: 'gap', cueMs: 0 });
+  // A page opened between races never saw a result here.
+  assert.strictEqual(between({ sinceResultMs: null }).on, true);
+});
+check('between races: never during a race, a replay, a result card or the ceremony', () => {
+  assert.deepStrictEqual(between({ raceStarted: true, msToGate: -4000 }), { on: false, why: 'racing' });
+  assert.strictEqual(between({ msToGate: 0 }).why, 'racing', 'the gate has opened: the race is on its way to this screen');
+  assert.strictEqual(between({ msToGate: -300 }).why, 'racing');
+  assert.strictEqual(between({ replaying: true }).why, 'replay');
+  assert.strictEqual(between({ stageBusy: true }).why, 'card');
+  assert.strictEqual(between({ artMode: true }).why, 'art-mode', 'Art Mode already has the camera');
+  assert.strictEqual(between({ known: false }).why, 'unknown', 'before the first snapshot a race may be on');
+});
+check('between races: the finish keeps the race\'s own camera first', () => {
+  assert.strictEqual(between({ pendingResult: true }).why, 'finish', 'the result is in but the marbles are still rolling here');
+  assert.strictEqual(between({ sinceResultMs: 0 }).why, 'finish');
+  assert.strictEqual(between({ sinceResultMs: M.BETWEEN_HOLD_MS - 1 }).why, 'finish');
+  assert.strictEqual(between({ sinceResultMs: M.BETWEEN_HOLD_MS }).on, true);
+  assert.strictEqual(between({ sinceResultMs: 1000, holdMs: 500 }).on, true);
+});
+check('between races: the visitor\'s hand and switch win; no 3D view, no camera', () => {
+  assert.strictEqual(between({ enabled: false }).why, 'off');
+  assert.strictEqual(between({ yielded: true }).why, 'yielded');
+  assert.strictEqual(between({ enabled: false, yielded: true, raceStarted: true }).why, 'off');
+  for (const rs of ['loading', 'failed']) assert.strictEqual(between({ rendererState: rs }).why, 'stage');
+});
+check('between races: a paused server\'s overdue gate is still a gap', () => {
+  assert.strictEqual(between({ msToGate: -60000, paused: true }).on, true);
+  assert.strictEqual(between({ msToGate: -60000, paused: true }).cueMs, 0);
+  assert.strictEqual(between({ msToGate: -60000, paused: true, raceStarted: true }).on, false, 'a race already on this stage is a race, paused or not');
+});
+check('between races: on by default; reduced motion turns it off unless it was switched on', () => {
+  assert.strictEqual(M.betweenRaceDefault(null, false), true);
+  assert.strictEqual(M.betweenRaceDefault(null, true), false);
+  assert.strictEqual(M.betweenRaceDefault('1', true), true);
+  assert.strictEqual(M.betweenRaceDefault('0', false), false);
+  assert.strictEqual(M.betweenRaceDefault('0', true), false);
+});
+
 
 console.log(`\n${passed} checks passed`);

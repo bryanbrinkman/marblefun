@@ -151,6 +151,34 @@ async function runEngine(pw, name, base) {
         assert.strictEqual(state.shadows, false, `${name}/${tier}: no shadow maps below the full tier`);
         assert.strictEqual(state.dof, 'css strips', `${name}/${tier}: tiers below full use the CSS blur`);
       }
+      if (tier === 'full') {
+        // The art camera, borrowed for the gap between races: the visitor's
+        // sound switch stays theirs, Art Mode can take the camera over and
+        // give it back, a click is not a drag, and a drag takes it back.
+        const il = await page.evaluate(() => {
+          const A = window.marbleAPI, art = A.art, o = {};
+          const sound0 = A.getSettings().sound;
+          A.setCamera('overview'); // the view a drag turns
+          const mouse = (type, x, y) => window.dispatchEvent(new MouseEvent(type, { clientX: x, clientY: y, button: 0, bubbles: true }));
+          o.entered = art.enter({ sound: 'natural' }, { interlude: true }) === true && art.active() && art.interlude() === true;
+          o.soundKept = A.getSettings().sound === sound0;
+          art.enter({ sound: 'natural' }); // Art Mode takes it over, with its own sound
+          o.artMode = art.active() && art.interlude() === false && A.getSettings().sound === true;
+          art.enter({ sound: 'natural' }, { interlude: true }); // …and hands it back
+          o.handedBack = art.interlude() === true && A.getSettings().sound === sound0;
+          mouse('mousedown', 300, 300); mouse('mouseup', 300, 300);
+          o.clickKeeps = art.interlude() === true;
+          const yaw = camYaw;
+          mouse('mousedown', 300, 300); mouse('mousemove', 340, 302); mouse('mousemove', 380, 304);
+          o.dragTakes = art.active() === false && camYaw !== yaw;
+          mouse('mouseup', 380, 304);
+          o.soundAfter = A.getSettings().sound === sound0;
+          o.camera = A.getCamera();
+          return o;
+        });
+        assert.deepStrictEqual(il, { entered: true, soundKept: true, artMode: true, handedBack: true, clickKeeps: true, dragTakes: true, soundAfter: true, camera: 'overview' }, `${name}/full: the between-race art camera`);
+        assert.deepStrictEqual(errors, [], `${name}/full: errors after the between-race camera`);
+      }
       result[tier] = picture;
       if (warnings.length) notes.push(`${tier}: console errors (not fatal): ${[...new Set(warnings)].slice(0, 3).join(' | ')}`);
       await ctx.close();

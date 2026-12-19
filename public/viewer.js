@@ -116,6 +116,8 @@ async function startReplay(race) {
   // back in. trackSeed arrives earlier, at announce, for course pre-build.
   if (race.raceSeed == null || race.trackSeed == null) return;
   startedRaces.add(race.key);
+  _ilYield = false; // the gap is over; the next one gets its art camera back
+  interludeSync(); // …and the race gets its own cameras, from the gate
   celStopAll('race'); // the stage belongs to the race
   celWarm(race);
   // A "watch latest" replay yields the stage to the live race — flash a TV
@@ -1633,6 +1635,7 @@ async function startReplayOf(last) {
   celStopAll('race');
   replaying = true;
   _replayRace = last;
+  interludeSync(); // a replay is a race: it takes the camera from the gap
   _replayMode = req.action === 'fallback' ? 'recorded' : '3d';
   el('replayChipText').textContent = `▶ Replay · ${raceLabel(last)}${_replayMode === 'recorded' ? ' · recorded result' : ''}`;
   el('replayChip').hidden = false;
@@ -2219,6 +2222,7 @@ function deferRaceResult(race, msg) {
 
 function onRaceResult(race) {
   if (!race || !race.result) return;
+  _ilResultAt = Date.now(); // the between-race camera waits out the finish
   if (race.key === model.currentKey || (_replayRace && _replayRace.key === race.key)) resultAtMs = Date.now();
   // The race a camera target was picked for is over.
   if (camTargetId != null && race.key === model.currentKey) { camTargetId = null; syncCamUI(); }
@@ -3107,6 +3111,7 @@ function closeMenu() {
       if (a && a.setTiltShift && a.getSettings) a.setTiltShift(!a.getSettings().tiltShift);
       setTimeout(syncSettings, 50);
     });
+    if (el('mpBetween')) el('mpBetween').addEventListener('click', () => setBetweenArt(!betweenArt));
     el('mpFullscreen').addEventListener('click', () => { setOpen(false); toggleFullscreen(); });
   }
 }
@@ -3138,6 +3143,7 @@ function syncSettings() {
   setTog('mpSound', s && s.sound);
   setTog('mpLowQ', s && s.lowQ);
   setTog('mpBlur', s ? s.tiltShift : true);
+  setTog('mpBetween', betweenArt);
   const sb = el('soundBtn');
   if (sb) {
     const on = !!(s && s.sound);
@@ -3211,6 +3217,11 @@ function setCameraChoice(choice, opts = {}) {
     camTargetId = null;
     if (choice !== 'follow') applyFollow(followStageRace());
   }
+  // Between races the art camera has the stage. A hand-picked view takes it
+  // back for this gap; picking Auto gives it back to the art camera.
+  // (Follow rides a racing marble, so it waits for the gate either way.)
+  if (choice === 'auto') { if (!opts.quiet) interludeUnyield(); }
+  else if (choice !== 'follow') interludeYield();
   camChoice = choice;
   followCamOn = choice === 'follow';
   _camChoiceRace = choice === 'auto' ? null : (currentRace() || {}).key || null;
@@ -3257,8 +3268,12 @@ function syncCamUI() {
   const a = api();
   let cam = 'overview';
   try { if (a && a.getCamera) cam = a.getCamera() || 'overview'; } catch {}
+  // While the art camera directs (Art Mode, or the gap between races) the
+  // game's own views stand by: what it reports then is not a choice.
+  let artCam = false, between = false;
+  try { artCam = !!(a && a.art && a.art.active()); between = artCam && !!(a.art.interlude && a.art.interlude()); } catch {}
   // A keyboard shortcut inside the game is a manual choice too: reflect it.
-  if (!tvMode) {
+  if (!tvMode && !artCam) {
     const map = { chase: 'follow', overview: 'overview', action: 'action', top: 'top', split: 'split' };
     // Not while a follow camera chosen for a race is still waiting for that
     // race to be on this stage (a reload mid-race, or a countdown): the game
@@ -3281,7 +3296,7 @@ function syncCamUI() {
   const word = el('camWord');
   if (word) word.textContent = tvMode ? 'Auto' : camChoice === 'follow' && camTargetId != null ? `On #${numOf(camTargetId)}` : CAM_WORDS[camChoice] || 'Camera';
   const now = el('cpNow');
-  if (now) now.textContent = tvMode ? `Auto is choosing the shots · now: ${cam}` : camChoice === 'follow' && camTargetId != null ? `Camera is on #${numOf(camTargetId)} ${marbleNameOf(camTargetId)} for this race` : '';
+  if (now) now.textContent = between ? 'Between races · art camera (drag the stage to take over)' : tvMode ? `Auto is choosing the shots · now: ${cam}` : camChoice === 'follow' && camTargetId != null ? `Camera is on #${numOf(camTargetId)} ${marbleNameOf(camTargetId)} for this race` : '';
   const mc = el('mmCam');
   if (mc) mc.setAttribute('aria-pressed', followCamOn && !tvMode && camTargetId == null ? 'true' : 'false');
   const af = el('cpAutoFollow');
@@ -3331,6 +3346,97 @@ function closeCamPop() {
   whenApiReady().then(() => setCameraChoice(pref === 'follow' && followId == null ? 'auto' : pref, { quiet: true }));
   setInterval(syncCamUI, 1000);
 }
+
+// ---- between races: the art camera ---------------------------------------------
+// With no race on the stage, the game's cinematic camera — the one Art Mode
+// uses (public/art-camera.js) — wanders the course: the podium, the next
+// track, then the gate as the countdown runs out. The page around it stays
+// exactly as it is, and the race gets its own cameras back the moment the
+// gate opens. It is only a view: nothing here touches a race, a result or
+// the schedule. The visitor's hand always wins — dragging the stage or
+// picking a camera takes the view back until the next gap — and the menu has
+// the switch ("Art camera between races").
+let betweenArt = true;
+let _ilYield = false; // this gap's camera was taken by hand
+let _ilResultAt = 0; // when the last result was shown on this screen
+try {
+  betweenArt = UI.betweenRaceDefault(localStorage.getItem('mrBetweenArt'), !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches));
+} catch {}
+function setBetweenArt(on) {
+  betweenArt = !!on;
+  try { localStorage.setItem('mrBetweenArt', betweenArt ? '1' : '0'); } catch {}
+  if (betweenArt) _ilYield = false;
+  syncSettings();
+  interludeSync();
+}
+// Is this a gap the art camera should fill, right now? The rule itself is
+// UIModel.betweenRaceCamera (tested in test/ui-model.test.js).
+function interludeState() {
+  const cur = currentRace();
+  const open = cur && !cur.result ? cur : null;
+  return UI.betweenRaceCamera({
+    enabled: betweenArt,
+    yielded: _ilYield,
+    rendererState,
+    artMode: document.documentElement.classList.contains('art-on'),
+    replaying,
+    stageBusy: celStageBusy(),
+    pendingResult: !!_pendingResult,
+    known: model.tournamentId != null,
+    raceStarted: !!(open && startedRaces.has(open.key)),
+    msToGate: open && open.scheduledStart ? toLocal(open.scheduledStart) - Date.now() : null,
+    paused: document.body.classList.contains('paused'),
+    sinceResultMs: _ilResultAt ? Date.now() - _ilResultAt : null,
+  });
+}
+function interludeWanted() {
+  return interludeState().on;
+}
+// The visitor's Art Mode pace and camera style apply here too. (Sound and
+// lens blur do not: between races those are the page's own switches.)
+function interludeOpts() {
+  try { return window.artMode ? window.artMode.options() : {}; } catch { return {}; }
+}
+// Bring the game's camera in line with interludeWanted(). Safe to call at any
+// time and as often as liked; the timer below is the backstop for everything
+// that is not an event (a result card closing, the podium pause running out).
+function interludeSync() {
+  const a = api();
+  if (!a || !a.art || !a.art.interlude) return;
+  try {
+    const on = a.art.active();
+    const mine = on && a.art.interlude();
+    if (on && !mine) return; // Art Mode's camera: not ours to move
+    const want = interludeState();
+    if (want.on) {
+      if (!on && !a.art.enter(interludeOpts(), { interlude: true })) return;
+      a.art.cue(want.cueMs); // when the next gate opens, so the camera can be at the start for it
+      if (!on) syncCamUI();
+    } else if (mine) {
+      a.art.exit();
+      syncCamUI();
+    }
+  } catch {}
+}
+function interludeYield() {
+  if (_ilYield) return;
+  _ilYield = true;
+  interludeSync();
+}
+function interludeUnyield() {
+  if (!_ilYield) return;
+  _ilYield = false;
+  interludeSync();
+}
+// The game says the visitor reached for the camera (a drag, a pinch, a zoom,
+// a camera key) while it was borrowed.
+window.__artYield = () => interludeYield();
+setInterval(interludeSync, 500);
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState !== 'visible') return;
+  // Back after a pause: a fresh shot instead of the tail of a stale one.
+  try { const a = api(); if (a && a.art && a.art.interlude && a.art.interlude()) a.art.next(); } catch {}
+});
 
 // ---- 3D renderer state -------------------------------------------------------------
 // loading → ready | failed, with a retry that reloads the game frame in place

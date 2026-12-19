@@ -568,6 +568,11 @@ let _cerLiveRevealAt = 0;
 function cerActive() {
   return !!_cer;
 }
+// A result card or the ceremony has the stage, or is about to (each waits a
+// beat after the finish before it comes up).
+function celStageBusy() {
+  return !!(_cel || _celPending || _cer || _cerPending);
+}
 function cerFinal() {
   return model.racesByKey.get('final:0') || null;
 }

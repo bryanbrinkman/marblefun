@@ -17,6 +17,10 @@
 
 const ART = {
   on: false,
+  // The between-race interlude: the same camera, borrowed by the normal page
+  // while no race is on. The visitor's own sound and lens-blur switches stay
+  // in charge, and a drag, a zoom or a camera key takes the camera back.
+  interlude: false,
   opts: Object.assign({}, ArtDirector.DEFAULTS),
   cam: null,            // the perspective camera (made on first use)
   dir: null,            // ArtDirector.Director
@@ -1047,10 +1051,23 @@ function artUpdate(dt) {
 }
 
 // ---- in and out ----------------------------------------------------------------
-function artEnter(opts) {
+function artEnter(opts, how) {
   if (SIM_ONLY || window.__headlessNoGL) return false;
+  const il = !!(how && how.interlude);
   ART.opts = ArtDirector.sanitize(Object.assign({}, ART.opts, opts || {}));
-  if (ART.on) { _artSound(); _syncLensStrips(); return true; }
+  if (ART.on) {
+    if (il !== ART.interlude) {
+      // Art Mode ↔ the interlude, without leaving the camera: only whose
+      // sound setting applies changes hands.
+      if (il) { if (ART.saved) _soundEnabled = ART.saved.sound; if (!_soundEnabled) _muteRolls(); }
+      else if (ART.saved) ART.saved.sound = _soundEnabled;
+      ART.interlude = il;
+    }
+    if (!il) _artSound();
+    _syncLensStrips();
+    return true;
+  }
+  ART.interlude = il;
   if (!ART.cam) ART.cam = new THREE.PerspectiveCamera(24, _artAspect(), 0.5, 2000);
   const grabbed = artGrab(); // the view being left, to dissolve from
   ART.saved = {
@@ -1071,7 +1088,7 @@ function artEnter(opts) {
   ART.scale = 1; ART.ftN = 0; ART.scaleAt = performance.now();
   if (!ART.course) artAnalyse();
   _artLook(true);
-  _artSound();
+  if (!il) _artSound();
   _syncLensStrips();
   artUpdate(0);
   if (grabbed) artRelease(1200);
@@ -1086,8 +1103,9 @@ function artExit() {
   _artLook(false);
   _artShadows(null, 0);
   if (ART.scale !== 1) { ART.scale = 1; applyQuality(false); }
-  if (ART.saved) _soundEnabled = ART.saved.sound;
+  if (ART.saved && !ART.interlude) _soundEnabled = ART.saved.sound; // the interlude never touched it
   if (!_soundEnabled) _muteRolls();
+  ART.interlude = false;
   ART.shot = null;
   ART.saved = null;
   // Back to whichever camera the host has asked for in the meantime.
@@ -1104,6 +1122,15 @@ function artExit() {
   let n = 0;
   const tick = () => { _artHoldTick(); if (++n < 6) requestAnimationFrame(tick); };
   requestAnimationFrame(tick);
+  return true;
+}
+// The interlude only: the visitor reached for the camera (a drag, a zoom, a
+// camera key). The host is told, so it leaves the camera alone until the next
+// gap; standing alone, the camera is simply handed back.
+function artYield() {
+  if (!(ART.on && ART.interlude)) return false;
+  try { if (window.parent !== window && typeof window.parent.__artYield === 'function') window.parent.__artYield(); } catch (e) { /* not our viewer */ }
+  if (ART.on && ART.interlude) artExit();
   return true;
 }
 // A new course is about to replace this one: keep the outgoing view on screen.
@@ -1141,12 +1168,15 @@ function artStageChange() {
 
 // What the host and the preview tool can do.
 const artApi = {
-  enter: (opts) => artEnter(opts),
+  // enter(opts) is Art Mode; enter(opts, { interlude: true }) borrows the
+  // camera between races and leaves the visitor's sound and blur alone.
+  enter: (opts, how) => artEnter(opts, how),
   exit: () => artExit(),
   active: () => ART.on,
+  interlude: () => ART.on && ART.interlude,
   set(opts) {
     ART.opts = ArtDirector.sanitize(Object.assign({}, ART.opts, opts || {}));
-    if (ART.on) { _artSound(); _syncLensStrips(); }
+    if (ART.on) { if (!ART.interlude) _artSound(); _syncLensStrips(); }
     return Object.assign({}, ART.opts);
   },
   options: () => Object.assign({}, ART.opts),
@@ -1171,7 +1201,7 @@ const artApi = {
     const cam = ART.cam;
     const m = ART.shot && ART.shot.subject;
     return {
-      on: ART.on, opts: Object.assign({}, ART.opts), phase: ART.phase, lock: ART.lock, speed: ART.speed,
+      on: ART.on, interlude: ART.on && ART.interlude, opts: Object.assign({}, ART.opts), phase: ART.phase, lock: ART.lock, speed: ART.speed,
       shot: ART.last ? Object.assign({ t: +ART.t.toFixed(2) }, ART.last) : null,
       camera: cam && ART.on ? { pos: cam.position.toArray().map((v) => +v.toFixed(2)), fov: +cam.fov.toFixed(1), near: +cam.near.toFixed(2), focus: +cam.position.distanceTo(ART.focus).toFixed(2), dof: +ART.dof.toFixed(2) } : null,
       sight: cam && ART.on ? {

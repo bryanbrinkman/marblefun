@@ -74,7 +74,8 @@
     const a = game();
     if (!a || rendererState !== 'ready') return false;
     return !!safe(() => {
-      if (a.art.active()) a.art.set(S.opts);
+      // (A camera borrowed for the gap between races becomes Art Mode's.)
+      if (a.art.active() && !(a.art.interlude && a.art.interlude())) a.art.set(S.opts);
       else if (!a.art.enter(S.opts)) return false;
       cue(a);
       return true;
@@ -128,6 +129,9 @@
     S.on = false;
     hidePanel(true);
     const a = game();
+    // Leaving Art Mode by hand is asking for the normal view: the gap between
+    // races keeps it too, until the next one.
+    safe(() => { if (!isLiveNow()) _ilYield = true; });
     if (a) safe(() => a.art.exit());
     root.classList.remove('art-on');
     root.classList.add('art-leaving');

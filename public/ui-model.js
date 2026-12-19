@@ -401,6 +401,42 @@
     return { action: 'play', reason: '' };
   }
 
+  // Should the art camera have the stage right now? Between races the game's
+  // cinematic camera fills the gap; this is the one place that says what a
+  // gap is. The first reason that applies wins:
+  //   off      – the visitor switched it off (or asked for reduced motion)
+  //   yielded  – they took the camera by hand during this gap
+  //   stage    – no 3D view to move
+  //   art-mode – Art Mode has the camera already
+  //   replay   – a replay is a race
+  //   card     – a result card or the ceremony has the stage, or is about to
+  //   finish   – the finish is still playing out here, or only just landed
+  //              (the podium keeps the race's own camera for `holdMs`)
+  //   unknown  – no tournament known yet: a race may be on
+  //   racing   – a race is on this stage, or its gate has opened and it is
+  //              on its way (a paused server's gate does not count)
+  const BETWEEN_HOLD_MS = 6000;
+  function betweenRaceCamera(c) {
+    const no = (why) => ({ on: false, why });
+    if (!c.enabled) return no('off');
+    if (c.yielded) return no('yielded');
+    if (c.rendererState !== 'ready') return no('stage');
+    if (c.artMode) return no('art-mode');
+    if (c.replaying) return no('replay');
+    if (c.stageBusy) return no('card');
+    if (c.pendingResult) return no('finish');
+    if (!c.known) return no('unknown');
+    if (c.raceStarted) return no('racing');
+    if (c.msToGate != null && c.msToGate <= 0 && !c.paused) return no('racing');
+    const hold = c.holdMs == null ? BETWEEN_HOLD_MS : c.holdMs;
+    if (c.sinceResultMs != null && c.sinceResultMs < hold) return no('finish');
+    return { on: true, why: 'gap', cueMs: c.msToGate != null && c.msToGate > 0 ? c.msToGate : 0 };
+  }
+  // On unless switched off; with reduced motion asked for, off unless switched on.
+  function betweenRaceDefault(saved, reducedMotion) {
+    return saved === '1' || (saved !== '0' && !reducedMotion);
+  }
+
   return {
     MARBLE_COUNT,
     STAGES,
@@ -425,5 +461,8 @@
     surprisePool,
     rendererNext,
     replayRequest,
+    BETWEEN_HOLD_MS,
+    betweenRaceCamera,
+    betweenRaceDefault,
   };
 });
